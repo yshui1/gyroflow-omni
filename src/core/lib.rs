@@ -2902,14 +2902,19 @@ impl StabilizationManager {
             };
 
             let camera = self.camera_id.read().clone();
-            if !has_builtin_profile && let Some(camera) = camera.filter(|c| !c.identifier.is_empty()) {
+            if let Some(camera) = camera.filter(|c| !c.identifier.is_empty()) {
                 if !self.lens_profile_db.read().loaded {
                     let mut db = self.lens_profile_db.write();
                     db.load_all();
                 }
                 // Not held over `load_lens_profile`, which reads the database again: a second read of a parking_lot lock
-                // this thread holds deadlocks as soon as a writer queues up in between
-                let id_str = self.lens_profile_db.read().autoload_id(&camera, recorded_zoom_range);
+                // this thread holds deadlocks as soon as a writer queues up in between.
+                // A clip's built-in profile (Sony's lens metadata) is kept, except over an anamorphic profile of this exact
+                // camera, lens and mode: the metadata knows nothing of the squeeze
+                let id_str = {
+                    let db = self.lens_profile_db.read();
+                    if has_builtin_profile { db.autoload_anamorphic_id(&camera) } else { db.autoload_id(&camera, recorded_zoom_range) }
+                };
                 if let Some(id_str) = id_str {
                     match self.load_lens_profile(&id_str) {
                         Ok(_) => {

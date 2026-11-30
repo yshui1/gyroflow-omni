@@ -479,6 +479,14 @@ impl LensProfileDatabase {
     pub fn autoload_id(&self, camera: &crate::camera_identifier::CameraIdentifier, focal_range: Option<(f64, f64)>) -> Option<String> {
         self.autoload_id_from(camera, focal_range, &crate::settings::data_dir().join("lens_profiles"))
     }
+    /// The profile of `camera`'s exact identifier (camera, lens, focal length, size and frame rate), when it's an anamorphic
+    /// one: autoloaded even over a clip's built-in lens metadata, which describes no squeeze
+    pub fn autoload_anamorphic_id(&self, camera: &crate::camera_identifier::CameraIdentifier) -> Option<String> {
+        let id = camera.get_identifier_for_autoload();
+        let p = self.map.get(&id)?;
+        let stretched = |s: f64| s > 0.01 && (s - 1.0).abs() > 1e-3;
+        (stretched(p.input_horizontal_stretch) || stretched(p.input_vertical_stretch)).then_some(id)
+    }
     pub fn autoload_zoom_id(&self, camera: &crate::camera_identifier::CameraIdentifier, focal_range: Option<(f64, f64)>) -> Option<String> {
         self.autoload_zoom_id_from(camera, focal_range, &crate::settings::data_dir().join("lens_profiles"))
     }
