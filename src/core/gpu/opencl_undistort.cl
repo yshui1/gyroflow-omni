@@ -522,12 +522,14 @@ float2 rotate_and_distort(float2 ray, uint idx, __global KernelParams *params, _
 
         if ((params->flags & 256) && (matrix[9] != 0.0f || matrix[10] != 0.0f || matrix[11] != 0.0f || matrix[12] != 0.0f || matrix[13] != 0.0f)) {
             // The camera applies the sensor roll before the sensor/lens shift, so undo the shift first and then the roll
+            // The roll is the sensor's, rigid in its pixels: with the frame's stretch against them taken out (matrix 15)
             float ang_rad = matrix[11];
             float cos_a = cos(-ang_rad);
             float sin_a = sin(-ang_rad);
-            float2 shifted = (float2)(uv.x - matrix[9] + matrix[12], uv.y - matrix[10] + matrix[13]);
+            float aspect = matrix[15] > 0.0f ? matrix[15] : 1.0f;
+            float2 shifted = (float2)((uv.x - matrix[9] + matrix[12]) / aspect, uv.y - matrix[10] + matrix[13]);
             uv = (float2)(
-                cos_a * shifted.x - sin_a * shifted.y,
+                (cos_a * shifted.x - sin_a * shifted.y) * aspect,
                 sin_a * shifted.x + cos_a * shifted.y
             );
         }

@@ -503,12 +503,14 @@ impl Stabilization {
 
             if matrices[9] != 0.0 || matrices[10] != 0.0 || matrices[11] != 0.0 || matrices[12] != 0.0 || matrices[13] != 0.0 {
                 // The camera applies the sensor roll before the sensor/lens shift, so undo the shift first and then the roll
+                // The roll is the sensor's, rigid in its pixels: with the frame's stretch against them taken out (`matrices[15]`)
                 let ang_rad = matrices[11];
                 let cos_a = (-ang_rad).cos();
                 let sin_a = (-ang_rad).sin();
-                let shifted = (uv.0 - matrices[9] + matrices[12], uv.1 - matrices[10] + matrices[13]);
+                let aspect = if matrices[15] > 0.0 { matrices[15] } else { 1.0 };
+                let shifted = ((uv.0 - matrices[9] + matrices[12]) / aspect, uv.1 - matrices[10] + matrices[13]);
                 uv = (
-                    cos_a * shifted.0 - sin_a * shifted.1,
+                    (cos_a * shifted.0 - sin_a * shifted.1) * aspect,
                     sin_a * shifted.0 + cos_a * shifted.1
                 );
             }
@@ -1025,7 +1027,7 @@ pub fn points_on_sensor(distorted: &[(f32, f32)], timestamp_ms: f64, frame: usiz
 ///
 /// The half of the point path that is about the camera and not about the picture: [`undistort_points`] goes
 /// on to project these onto the output plane, the sync reads them as bearings.
-fn undistort_points_to_rays(distorted: &[(f32, f32)], kernel_params: &KernelParams, rotation: Matrix3<f64>, rot_per_point: Option<&[Matrix3<f64>]>, params: &ComputeParams, shift_per_point: Option<&[(f32, f32, f32, f32, f32)]>, mesh: Option<&[f64]>, breathing_per_point: Option<&[f32]>, clamp_to_field: bool) -> Vec<Option<(f32, f32)>> {
+fn undistort_points_to_rays(distorted: &[(f32, f32)], kernel_params: &KernelParams, rotation: Matrix3<f64>, rot_per_point: Option<&[Matrix3<f64>]>, params: &ComputeParams, shift_per_point: Option<&[super::frame_transform::StabShift]>, mesh: Option<&[f64]>, breathing_per_point: Option<&[f32]>, clamp_to_field: bool) -> Vec<Option<(f32, f32)>> {
     let f = (kernel_params.f[0], kernel_params.f[1]);
     let c = (kernel_params.c[0], kernel_params.c[1]);
     // Only the picture's own outline gets the edge-of-field stand-in below; a caller measuring real image
@@ -1082,7 +1084,7 @@ fn undistort_points_to_rays(distorted: &[(f32, f32)], kernel_params: &KernelPara
 /// A source pixel of a frame with everything the render undoes before the lens: the input stretch, the digital lens, the
 /// mesh correction, and the sensor and lens shifts of in-body and optical stabilization (`shift_per_point`, `index` its
 /// entry). The pixel the lens model then sees, in the lens's own frame (de-squeezed)
-fn source_on_sensor(index: usize, pi: (f32, f32), kernel_params: &KernelParams, params: &ComputeParams, shift_per_point: Option<&[(f32, f32, f32, f32, f32)]>, mesh: Option<&[f64]>) -> (f32, f32) {
+fn source_on_sensor(index: usize, pi: (f32, f32), kernel_params: &KernelParams, params: &ComputeParams, shift_per_point: Option<&[super::frame_transform::StabShift]>, mesh: Option<&[f64]>) -> (f32, f32) {
     let c = (kernel_params.c[0], kernel_params.c[1]);
     let mut x = pi.0;
     let mut y = pi.1;
@@ -1138,18 +1140,20 @@ fn source_on_sensor(index: usize, pi: (f32, f32), kernel_params: &KernelParams, 
     }
     if let Some(shift) = shift_per_point.and_then(|v| v.get(index)) {
         // Sensor roll around the principal point first, then the sensor/lens shift (the inverse of `rotate_and_distort`)
+        // in the sensor's own pixels (`FrameTransform::sensor_aspect`)
         let ang_rad = shift.2;
         let cos_a = ang_rad.cos();
         let sin_a = ang_rad.sin();
-        let (xr, yr) = (x - c.0, y - c.1);
-        x = cos_a * xr - sin_a * yr - shift.3 + shift.0 + c.0;
+        let aspect = if shift.5 > 0.0 { shift.5 } else { 1.0 };
+        let (xr, yr) = ((x - c.0) / aspect, y - c.1);
+        x = (cos_a * xr - sin_a * yr) * aspect - shift.3 + shift.0 + c.0;
         y = sin_a * xr + cos_a * yr - shift.4 + shift.1 + c.1;
     }
     (x, y)
 }
 
 // Ported from OpenCV: https://github.com/opencv/opencv/blob/4.x/modules/calib3d/src/fisheye.cpp#L321
-pub fn undistort_points(distorted: &[(f32, f32)], camera_matrix: Matrix3<f64>, distortion_coeffs: &[f64; 24], rotation: Matrix3<f64>, p: Option<Matrix3<f64>>, rot_per_point: Option<Vec<Matrix3<f64>>>, params: &ComputeParams, lens_correction_amount: f64, fov: f64, timestamp_ms: f64, shift_per_point: Option<Vec<(f32, f32, f32, f32, f32)>>, mesh: Option<Vec<f64>>, field_limit: f64, breathing_per_point: Option<Vec<f32>>, clamp_to_field: bool) -> Vec<(f32, f32)> {
+pub fn undistort_points(distorted: &[(f32, f32)], camera_matrix: Matrix3<f64>, distortion_coeffs: &[f64; 24], rotation: Matrix3<f64>, p: Option<Matrix3<f64>>, rot_per_point: Option<Vec<Matrix3<f64>>>, params: &ComputeParams, lens_correction_amount: f64, fov: f64, timestamp_ms: f64, shift_per_point: Option<Vec<super::frame_transform::StabShift>>, mesh: Option<Vec<f64>>, field_limit: f64, breathing_per_point: Option<Vec<f32>>, clamp_to_field: bool) -> Vec<(f32, f32)> {
     // The rotations act on ray *directions* now, so the output camera matrix is no longer folded into
     // them: `p` is that matrix, applied to the projected plane point at the very end
     let (out_f, out_c) = match p {
@@ -1254,4 +1258,37 @@ pub fn undistort_points(distorted: &[(f32, f32)], camera_matrix: Matrix3<f64>, d
         if !out.0.is_finite() || !out.1.is_finite() { return INVALID_POINT; }
         out
     }).collect()
+}
+
+#[cfg(test)]
+mod sensor_roll_tests {
+    use super::*;
+
+    /// An anamorphic lens's sensor roll: rigid in the sensor's (squeezed) pixels the kernel samples, though the kernel
+    /// undoes it in the de-squeezed frame
+    #[test]
+    fn sensor_roll_is_rigid_in_squeezed_pixels() {
+        let h = 1.55f32;
+        let mut params = KernelParams::default();
+        params.f = [3000.0, 3000.0];
+        params.c = [3869.0, 1664.0];
+        params.input_horizontal_stretch = h;
+        params.input_vertical_stretch = 1.0;
+        params.flags = 256;
+        let model = DistortionModel::default();
+        let a = 1.5f32.to_radians();
+        let row = |ra: f32, aspect: f32| -> [f32; 16] { [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, ra, 0.0, 0.0, 0.0, aspect] };
+        let c = (params.c[0] / h, params.c[1]);
+        for ray in [(0.4f32, 0.25f32), (-0.5, 0.2), (0.3, -0.3), (-0.2, -0.35)] {
+            let p0 = Stabilization::rotate_and_distort(ray, 0, &params, &[row(0.0, 0.0)], &model, None, &[]).unwrap();
+            let pa = Stabilization::rotate_and_distort(ray, 0, &params, &[row(a, h)], &model, None, &[]).unwrap();
+            let (x, y) = (p0.0 - c.0, p0.1 - c.1);
+            let expect = (a.cos() * x + a.sin() * y + c.0, -a.sin() * x + a.cos() * y + c.1);
+            assert!((pa.0 - expect.0).abs() < 1e-2 && (pa.1 - expect.1).abs() < 1e-2, "{ray:?}: {pa:?} vs {expect:?}");
+            // and rolling back in the squeezed pixels takes it back
+            let (xr, yr) = (pa.0 - c.0, pa.1 - c.1);
+            let back = (a.cos() * xr - a.sin() * yr + c.0, a.sin() * xr + a.cos() * yr + c.1);
+            assert!((back.0 - p0.0).abs() < 1e-2 && (back.1 - p0.1).abs() < 1e-2);
+        }
+    }
 }

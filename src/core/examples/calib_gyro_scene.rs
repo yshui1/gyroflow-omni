@@ -59,6 +59,8 @@ fn main() {
     for i in 0..frames {
         let o = i * frame_bytes;
         let frame = header(o, 0) as usize;
+        // SCENE_FRAMES=350-650 tracks only those frames
+        if let Ok(r) = std::env::var("SCENE_FRAMES") { let v: Vec<usize> = r.split('-').map(|x| x.parse().unwrap()).collect(); if frame < v[0] || frame >= v[1] { continue; } }
         tracker.feed(frame, (frame as f64 / fps * 1_000_000.0).round() as i64, &data[o + 12..o + frame_bytes]);
     }
     let tracked: usize = tracker.pairs.iter().map(|p| p.a.len()).sum();

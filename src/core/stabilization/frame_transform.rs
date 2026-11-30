@@ -8,6 +8,13 @@ use crate::gyro_source::{ FileMetadata, Quat64 };
 use crate::keyframes::KeyframeType;
 use crate::util::map_coord;
 
+/// Half the window the stabilizers' slow shift is averaged over, in seconds (`FrameTransform::stab_slow_keep`)
+const STAB_SLOW_HALF_WINDOW_S: f64 = 0.5;
+
+/// A point's in-body (sensor) shift x and y, sensor roll in radians and optical (lens) shift x and y, in the kernel's
+/// de-squeezed frame, and the sensor pixel's aspect there (`FrameTransform::sensor_aspect`, `0` for square)
+pub type StabShift = (f32, f32, f32, f32, f32, f32);
+
 /// Where the focal length of a frame's camera matrix comes from (`FrameTransform::get_lens_data_at_lens_timestamp`)
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocalSource {
@@ -365,14 +372,16 @@ impl FrameTransform {
         // let frame_period = 1000.0 / params.scaled_fps as f64;
         // dbg!(frame_period);
 
+        // The stabilizers' shifts in the kernel's frame, which is the lens's de-squeezed one (the input stretch is undone
+        // only after them), and the sensor's pixel aspect there, which its roll needs (`sensor_aspect`)
         let is_scale = if let Some(is) = file_metadata.camera_stab_at(frame) {
-            (
-                params.width  as f64 / is.crop_area.2 as f64 / is.pixel_pitch.0 as f64,
-                params.height as f64 / is.crop_area.3 as f64 / is.pixel_pitch.1 as f64 * (if params.framebuffer_inverted { -1.0 } else { 1.0 }),
-            )
+            Self::stab_scale(params, is, (input_horizontal_stretch, input_vertical_stretch))
         } else {
             (1.0, 1.0)
         };
+        let sensor_aspect = Self::sensor_aspect(is_scale);
+        let slow_keep = Self::stab_slow_keep(params, &file_metadata, frame, (input_horizontal_stretch, input_vertical_stretch));
+        let is_scale = (is_scale.0, is_scale.1 * (if params.framebuffer_inverted { -1.0 } else { 1.0 }));
         // let height_scale = params.video_height as f64 / params.height.max(1) as f64;
 
         let image_rotation = Matrix3::new_rotation(video_rotation * (std::f64::consts::PI / 180.0));
@@ -409,11 +418,12 @@ impl FrameTransform {
                 let y_sensor = sensor_row(y, is.crop_area.1 as f64, is.crop_area.3 as f64);
 
                 let s = is.ibis_spline.interpolate(y_sensor + is.offset).unwrap_or_default();
+                let o = is.ois_spline.interpolate(y_sensor + is.ois_offset.unwrap_or(is.offset)).unwrap_or_default();
+                let (s, o) = if let Some((ks, ko)) = slow_keep { (s - ks, o - ko) } else { (s, o) };
                 let sx = s.x * is_scale.0;
                 let sy = s.y * is_scale.1;
                 let ra = s.z / 1000.0 * (if params.framebuffer_inverted { -1.0 } else { 1.0 });
 
-                let o = is.ois_spline.interpolate(y_sensor + is.ois_offset.unwrap_or(is.offset)).unwrap_or_default();
                 let ox = o.x * is_scale.0;
                 let oy = o.y * is_scale.1;
 
@@ -444,7 +454,7 @@ impl FrameTransform {
                 i_r[(2, 0)], i_r[(2, 1)], i_r[(2, 2)],
                 sx, sy, ra,
                 ox, oy,
-                bz, 0.0
+                bz, sensor_aspect
             ]
         }).collect::<Vec<[f32; 16]>>();
         drop(file_metadata);
@@ -491,7 +501,53 @@ impl FrameTransform {
         }
     }
 
-    pub fn at_timestamp_for_points(params: &ComputeParams, points: &[(f32, f32)], timestamp_ms: f64, frame: Option<usize>, use_fovs: bool) -> (Matrix3<f64>, [f64; 24], Matrix3<f64>, Vec<Matrix3<f64>>, Option<Vec<(f32, f32, f32, f32, f32)>>, Option<Vec<f64>>, f64, f64, Option<Vec<f32>>) { // camera_matrix, dist_coeffs, output camera matrix, rotations_per_point, shifts, mesh, fov, field_limit, breathing_per_point
+    /// Video pixels per nanometre of the sensor, per axis, in the frame the kernel undoes the stabilizers' shifts and roll
+    /// in: the lens's de-squeezed one, `stretch` being the input stretch the kernel undoes after them. The sensor's
+    /// pixels are square, so for an anamorphic lens its squeezed pixels are wider (or taller) than tall there
+    fn stab_scale(params: &ComputeParams, is: &crate::gyro_source::CameraStabData, stretch: (f64, f64)) -> (f64, f64) {
+        (
+            params.width  as f64 / is.crop_area.2 as f64 / is.pixel_pitch.0 as f64 * stretch.0,
+            params.height as f64 / is.crop_area.3 as f64 / is.pixel_pitch.1 as f64 * stretch.1,
+        )
+    }
+
+    /// The width of a sensor pixel against its height in the kernel's frame (`stab_scale`), or `0` where they are the
+    /// same. The sensor's roll is a rotation of the sensor, rigid in its own pixels: in a frame stretched against them
+    /// it's a rotation and a shear, which the kernel then undoes by rotating with the stretch taken out (an anamorphic
+    /// lens's IBIS roll undone as a plain rotation of the de-squeezed frame skews it by the roll, row by row)
+    /// The share of the stabilizers' shifts left in the frame, at low frequency only, for a frame stretched against the
+    /// sensor (an anamorphic lens); `None` for an unstretched one, whose shifts are undone in full.
+    ///
+    /// Undone in full, an anamorphic frame's shifts leave it consistent from frame to frame (no jello), but they also take
+    /// out the slow part of the camera's own correction of the body's sway, which no gyro rotation puts back: walking
+    /// footage then sways more than it did before the shifts were scaled to the de-squeezed frame (they were short by the
+    /// stretch). So that same share, `1 - 1/stretch`, is kept of the shifts' centre-row value averaged over the frames
+    /// within `STAB_SLOW_HALF_WINDOW_S` of this one, and everything faster - frame to frame, row to row - is still undone in
+    /// full. Tuned by eye in Resolve on Sony FX5 + Blazar Talon 1.55x clips (2026-11-29)
+    fn stab_slow_keep(params: &ComputeParams, file_metadata: &FileMetadata, frame: usize, stretch: (f64, f64)) -> Option<(nalgebra::Vector3<f64>, nalgebra::Vector3<f64>)> {
+        let keep = nalgebra::Vector3::new(1.0 - 1.0 / stretch.0, 1.0 - 1.0 / stretch.1, 0.0);
+        if keep.x.abs() < 1e-4 && keep.y.abs() < 1e-4 || !keep.iter().all(|k| k.is_finite()) { return None; }
+        let frames = file_metadata.camera_stab_data.len();
+        if frames == 0 { return None; }
+        let half = (STAB_SLOW_HALF_WINDOW_S * params.scaled_fps).round().max(0.0) as usize;
+        let frame = frame.min(frames - 1);
+        let (mut ss, mut so) = (nalgebra::Vector3::zeros(), nalgebra::Vector3::zeros());
+        let range = frame.saturating_sub(half)..=(frame + half).min(frames - 1);
+        let n = range.clone().count() as f64;
+        for is in &file_metadata.camera_stab_data[range] {
+            let yc = is.crop_area.1 as f64 + is.crop_area.3 as f64 / 2.0;
+            ss += is.ibis_spline.interpolate(yc + is.offset).unwrap_or_default();
+            so += is.ois_spline.interpolate(yc + is.ois_offset.unwrap_or(is.offset)).unwrap_or_default();
+        }
+        Some(((ss / n).component_mul(&keep), (so / n).component_mul(&keep)))
+    }
+
+    fn sensor_aspect(scale: (f64, f64)) -> f32 {
+        let a = (scale.0 / scale.1).abs();
+        if a.is_finite() && a > 0.0 && (a - 1.0).abs() > 1e-4 { a as f32 } else { 0.0 }
+    }
+
+    pub fn at_timestamp_for_points(params: &ComputeParams, points: &[(f32, f32)], timestamp_ms: f64, frame: Option<usize>, use_fovs: bool) -> (Matrix3<f64>, [f64; 24], Matrix3<f64>, Vec<Matrix3<f64>>, Option<Vec<StabShift>>, Option<Vec<f64>>, f64, f64, Option<Vec<f32>>) { // camera_matrix, dist_coeffs, output camera matrix, rotations_per_point, shifts, mesh, fov, field_limit, breathing_per_point
         // ----------- Keyframes -----------
         let video_rotation = params.keyframes.value_at_video_timestamp(&KeyframeType::VideoRotation, timestamp_ms).unwrap_or(params.video_rotation);
         // ----------- Keyframes -----------
@@ -499,7 +555,7 @@ impl FrameTransform {
         let frame = frame.unwrap_or_else(|| params.frame_at_timestamp(timestamp_ms).max(0) as usize);
 
         // Points are always the right way up, like the rotations and the readout below
-        let (mut camera_matrix, distortion_coeffs, field_limit, _, _, _, _) = Self::get_lens_data_at_timestamp(params, timestamp_ms, false);
+        let (mut camera_matrix, distortion_coeffs, field_limit, input_horizontal_stretch, input_vertical_stretch, _, _) = Self::get_lens_data_at_timestamp(params, timestamp_ms, false);
         Self::effective_camera_matrix(params, frame, &mut camera_matrix);
 
         // The focal length compensation (and the breathing compensation, which is one) is part of the applied zoom,
@@ -581,23 +637,23 @@ impl FrameTransform {
         // `None` when nothing breathes, so the common path carries no per-point vector at all
         let breathing_per_point: Option<Vec<f32>> = breathing.map(|_| rotations_breathing.iter().map(|x| x.1).collect());
 
-        let mut shifts: Option<Vec<(f32, f32, f32, f32, f32)>> = if let Some(is) = file_metadata.camera_stab_at(frame) {
-            let is_scale = (
-                params.width  as f64 / is.crop_area.2 as f64 / is.pixel_pitch.0 as f64,
-                params.height as f64 / is.crop_area.3 as f64 / is.pixel_pitch.1 as f64,
-            );
+        let mut shifts: Option<Vec<StabShift>> = if let Some(is) = file_metadata.camera_stab_at(frame) {
+            let is_scale = Self::stab_scale(params, is, (input_horizontal_stretch, input_vertical_stretch));
+            let sensor_aspect = Self::sensor_aspect(is_scale);
+            let slow_keep = Self::stab_slow_keep(params, &file_metadata, frame, (input_horizontal_stretch, input_vertical_stretch));
             Some(points_iter.iter().map(|&(_x, y)| {
                 let y = map_coord(y as f64, 0.0, params.height as f64, is.crop_area.1 as f64, is.crop_area.1 as f64 + is.crop_area.3 as f64);
                 let s = is.ibis_spline.interpolate(y + is.offset).unwrap_or_default();
+                let o = is.ois_spline.interpolate(y + is.ois_offset.unwrap_or(is.offset)).unwrap_or_default();
+                let (s, o) = if let Some((ks, ko)) = slow_keep { (s - ks, o - ko) } else { (s, o) };
                 let sx = s.x * is_scale.0;
                 let sy = s.y * is_scale.1;
                 let ra = s.z / 1000.0;
 
-                let o = is.ois_spline.interpolate(y + is.ois_offset.unwrap_or(is.offset)).unwrap_or_default();
                 let ox = o.x * is_scale.0;
                 let oy = o.y * is_scale.1;
 
-                (sx as f32, sy as f32, ra.to_radians() as f32, ox as f32, oy as f32)
+                (sx as f32, sy as f32, ra.to_radians() as f32, ox as f32, oy as f32, sensor_aspect)
             }).collect())
         } else {
             None

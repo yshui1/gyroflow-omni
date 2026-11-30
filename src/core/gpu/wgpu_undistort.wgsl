@@ -506,12 +506,14 @@ fn rotate_and_distort(ray: vec2<f32>, idx: u32, f: vec2<f32>, c: vec2<f32>, k1: 
 
         if (bool(flags & 256) && (matrices[idx + 9] != 0.0 || matrices[idx + 10] != 0.0 || matrices[idx + 11] != 0.0 || matrices[idx + 12] != 0.0 || matrices[idx + 13] != 0.0)) {
             // The camera applies the sensor roll before the sensor/lens shift, so undo the shift first and then the roll
+            // The roll is the sensor's, rigid in its pixels: with the frame's stretch against them taken out (matrix 15)
             let ang_rad = matrices[idx + 11];
             let cos_a = cos(-ang_rad);
             let sin_a = sin(-ang_rad);
-            let shifted = vec2<f32>(uv.x - matrices[idx + 9] + matrices[idx + 12], uv.y - matrices[idx + 10] + matrices[idx + 13]);
+            let aspect = select(1.0, matrices[idx + 15], matrices[idx + 15] > 0.0);
+            let shifted = vec2<f32>((uv.x - matrices[idx + 9] + matrices[idx + 12]) / aspect, uv.y - matrices[idx + 10] + matrices[idx + 13]);
             uv = vec2<f32>(
-                cos_a * shifted.x - sin_a * shifted.y,
+                (cos_a * shifted.x - sin_a * shifted.y) * aspect,
                 sin_a * shifted.x + cos_a * shifted.y
             );
         }
