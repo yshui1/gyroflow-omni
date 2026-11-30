@@ -52,6 +52,8 @@ pub struct ComputeParams {
     pub fps_scale: f64,
     pub adaptive_zoom_window: f64,
     pub adaptive_zoom_center_offset: (f64, f64),
+    /// See `StabilizationParams::source_window`
+    pub source_window: Option<(f64, f64, f64, f64)>,
     pub adaptive_zoom_method: i32,
     pub additional_rotation: (f64, f64, f64),
     pub additional_translation: (f64, f64, f64),
@@ -224,6 +226,7 @@ impl ComputeParams {
             fps_scale: params.get_fps_scale(),
             adaptive_zoom_window: params.adaptive_zoom_window,
             adaptive_zoom_center_offset: params.adaptive_zoom_center_offset,
+            source_window: params.source_window,
             additional_rotation: params.additional_rotation,
             additional_translation: params.additional_translation,
             adaptive_zoom_method: params.adaptive_zoom_method,
@@ -347,6 +350,7 @@ impl std::fmt::Debug for ComputeParams {
          .field("scaled_fps",                &self.scaled_fps)
          .field("adaptive_zoom_window",      &self.adaptive_zoom_window)
          .field("adaptive_zoom_center_offset", &self.adaptive_zoom_center_offset)
+         .field("source_window",             &self.source_window)
          .field("additional_rotation",       &self.additional_rotation)
          .field("additional_translation",    &self.additional_translation)
          .field("adaptive_zoom_method",      &self.adaptive_zoom_method)

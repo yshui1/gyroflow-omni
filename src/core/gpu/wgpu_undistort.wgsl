@@ -49,6 +49,7 @@ struct KernelParams {
     reserved2:                f32, // 16
     ewa_coeffs_p:             vec4<f32>, // 16
     ewa_coeffs_q:             vec4<f32>, // 16
+    source_bounds:            vec4<i32>, // 16 - x0, y0, x1, y1
 }
 
 @group(0) @binding(0) @fragment var<uniform> params: KernelParams;
@@ -239,7 +240,7 @@ fn sample_input_at(uv_param: vec2<f32>, jac: vec4<f32>) -> vec4<f32> {
                     continue;
                 }
                 var pixel: vec4<f32>;
-                if (in_y >= params.source_rect.y && in_y < params.source_rect.y + params.source_rect.w && in_x >= params.source_rect.x && in_x < params.source_rect.x + params.source_rect.z) {
+                if (in_y >= params.source_bounds.y && in_y < params.source_bounds.w && in_x >= params.source_bounds.x && in_x < params.source_bounds.z) {
                     pixel = read_input_at(vec2<i32>(in_x, in_y));
                     pixel = draw_pixel(pixel, u32(in_x), u32(in_y), true);
                 } else {
@@ -269,11 +270,11 @@ fn sample_input_at(uv_param: vec2<f32>, jac: vec4<f32>) -> vec4<f32> {
         let coeffs_y = i32(ind + ((sy0 & (INTER_TAB_SIZE - 1)) << shift));
 
         for (var yp: i32 = 0; yp < i32(interpolation); yp = yp + 1) {
-            if (sy + yp >= params.source_rect.y && sy + yp < params.source_rect.y + params.source_rect.w) {
+            if (sy + yp >= params.source_bounds.y && sy + yp < params.source_bounds.w) {
                 var xsum = vec4<f32>(0.0, 0.0, 0.0, 0.0);
                 for (var xp: i32 = 0; xp < i32(interpolation); xp = xp + 1) {
                     var pixel: vec4<f32>;
-                    if (sx + xp >= params.source_rect.x && sx + xp < params.source_rect.x + params.source_rect.z) {
+                    if (sx + xp >= params.source_bounds.x && sx + xp < params.source_bounds.z) {
                         pixel = read_input_at(vec2<i32>(sx + xp, sy + yp));
                         pixel = draw_pixel(pixel, u32(sx + xp), u32(sy + yp), true);
                     } else {

@@ -162,6 +162,7 @@ fn spirv_kernel_params(params: &KernelParams) -> stabilize_spirv::KernelParams {
         reserved2:                 p.reserved2,
         ewa_coeffs_p:              Vec4::from_array(p.ewa_coeffs_p),
         ewa_coeffs_q:              Vec4::from_array(p.ewa_coeffs_q),
+        source_bounds:             IVec4::from_array(p.source_bounds),
     }
 }
 
@@ -712,7 +713,7 @@ impl Stabilization {
                         if k == 0.0 {
                             continue;
                         }
-                        let pixel = if in_y >= params.source_rect[1] && in_y < params.source_rect[1] + params.source_rect[3] && in_x >= params.source_rect[0] && in_x < params.source_rect[0] + params.source_rect[2] {
+                        let pixel = if in_y >= params.source_bounds[1] && in_y < params.source_bounds[3] && in_x >= params.source_bounds[0] && in_x < params.source_bounds[2] {
                             let px1: &T = bytemuck::from_bytes(&input[src_index as usize + (params.bytes_per_pixel * in_x) as usize..src_index as usize + (params.bytes_per_pixel * (in_x + 1)) as usize]);
                             let src_px = PixelType::to_float(*px1);
                             // draw_pixel(&mut src_px, sx + xp, sy + yp, true, params.width, params, drawing);
@@ -748,10 +749,10 @@ impl Stabilization {
                 let mut src_index = sy as isize * params.stride as isize + sx as isize * params.bytes_per_pixel as isize;
 
                 for yp in 0..I {
-                    if sy + yp >= params.source_rect[1] && sy + yp < params.source_rect[1] + params.source_rect[3] {
+                    if sy + yp >= params.source_bounds[1] && sy + yp < params.source_bounds[3] {
                         let mut xsum = Vector4::<f32>::from_element(0.0);
                         for xp in 0..I {
-                            let pixel = if sx + xp >= params.source_rect[0] && sx + xp < params.source_rect[0] + params.source_rect[2] {
+                            let pixel = if sx + xp >= params.source_bounds[0] && sx + xp < params.source_bounds[2] {
                                 let px1: &T = bytemuck::from_bytes(&input[src_index as usize + (params.bytes_per_pixel * xp) as usize..src_index as usize + (params.bytes_per_pixel * (xp + 1)) as usize]);
                                 let src_px = PixelType::to_float(*px1);
                                 // draw_pixel(&mut src_px, sx + xp, sy + yp, true, params.width, params, drawing);

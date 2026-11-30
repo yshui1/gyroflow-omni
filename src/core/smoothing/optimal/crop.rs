@@ -242,6 +242,7 @@ impl<'a> CropModel<'a> {
         kp.output_width = ow as i32;
         kp.output_height = oh as i32;
         kp.source_rect = [0, 0, kp.width, kp.height];
+        kp.source_bounds = [0, 0, kp.width, kp.height];
         kp.output_rect = [0, 0, kp.output_width, kp.output_height];
         kp.matrix_count = 1;
         kp.fov = fov as f32;
