@@ -51,6 +51,7 @@ typedef struct {
     float reserved2;                 // 16
     float4 ewa_coeffs_p;             // 16
     float4 ewa_coeffs_q;             // 16
+    int4 source_bounds;              // 16 - x0, y0, x1, y1
 } KernelParams;
 
 #if INTERPOLATION == 2 // Bilinear
@@ -333,7 +334,7 @@ DATA_TYPEF sample_input_at(float2 uv, float4 jac, __global const uchar *srcptr, 
                 if (k == 0.0f)
                     continue;
                 DATA_TYPEF srcpx;
-                if (in_y >= params->source_rect.y && in_y < params->source_rect.y + params->source_rect.w && in_x >= params->source_rect.x && in_x < params->source_rect.x + params->source_rect.z) {
+                if (in_y >= params->source_bounds.y && in_y < params->source_bounds.w && in_x >= params->source_bounds.x && in_x < params->source_bounds.z) {
                     DATA_TYPE src_px = *(__global const DATA_TYPE *)&srcptr[src_index + in_x * PIXEL_BYTES];
                     draw_pixel(&src_px, in_x, in_y, true, max(params->width, params->output_width), params, drawing);
                     srcpx = DATA_CONVERTF(src_px);
@@ -365,11 +366,11 @@ DATA_TYPEF sample_input_at(float2 uv, float4 jac, __global const uchar *srcptr, 
 
         #pragma unroll
         for (int yp = 0; yp < INTERPOLATION; ++yp) {
-            if (sy + yp >= params->source_rect.y && sy + yp < params->source_rect.y + params->source_rect.w) {
+            if (sy + yp >= params->source_bounds.y && sy + yp < params->source_bounds.w) {
                 DATA_TYPEF xsum = 0.0f;
                 #pragma unroll
                 for (int xp = 0; xp < INTERPOLATION; ++xp) {
-                    if (sx + xp >= params->source_rect.x && sx + xp < params->source_rect.x + params->source_rect.z) {
+                    if (sx + xp >= params->source_bounds.x && sx + xp < params->source_bounds.z) {
                         DATA_TYPE src_px = *(__global const DATA_TYPE *)&srcptr[src_index + PIXEL_BYTES * xp];
                         draw_pixel(&src_px, sx + xp, sy + yp, true, max(params->width, params->output_width), params, drawing);
                         DATA_TYPEF srcpx = DATA_CONVERTF(src_px);

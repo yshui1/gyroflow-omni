@@ -18,7 +18,9 @@ use std::hash::Hasher;
 #[derive(Debug, Default)]
 pub struct BufferDescription<'a> {
     pub size: (usize, usize, usize), // width, height, stride
-    pub rect: Option<(usize, usize, usize, usize)>, // x, y, width, height
+    /// x, y, width, height. Of the input, where the whole frame is in the buffer: it may reach outside it (a host that
+    /// scales the clip to fill its buffer and crops the rest), only the part inside the buffer is read
+    pub rect: Option<(isize, isize, usize, usize)>, // x, y, width, height
     pub rotation: Option<f32>, // pixels rotation in degrees
     pub data: BufferSource<'a>,
     pub texture_copy: bool
@@ -77,8 +79,8 @@ impl<'a> BufferDescription<'a> {
         hasher.write_usize(self.size.1);
         hasher.write_usize(self.size.2);
         if let Some(r) = self.rect {
-            hasher.write_usize(r.0);
-            hasher.write_usize(r.1);
+            hasher.write_isize(r.0);
+            hasher.write_isize(r.1);
             hasher.write_usize(r.2);
             hasher.write_usize(r.3);
         }

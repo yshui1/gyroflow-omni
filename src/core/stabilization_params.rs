@@ -73,6 +73,9 @@ pub struct StabilizationParams {
     pub frame_readout_direction: ReadoutDirection,
     pub adaptive_zoom_window: f64,
     pub adaptive_zoom_center_offset: (f64, f64),
+    /// The part of the frame the host hands over, as fractions of it (x, y, w, h), when that's not all of it: a host
+    /// that scales the clip to fill its buffer crops the rest. The zoom keeps the image inside it. `None`: all of it
+    pub source_window: Option<(f64, f64, f64, f64)>,
     pub adaptive_zoom_method: i32,
     pub additional_rotation: (f64, f64, f64),
     pub additional_translation: (f64, f64, f64),
@@ -162,6 +165,7 @@ impl Default for StabilizationParams {
             frame_readout_direction: ReadoutDirection::TopToBottom,
             adaptive_zoom_window: 4.0,
             adaptive_zoom_center_offset: (0.0, 0.0),
+            source_window: None,
             adaptive_zoom_method: 1,
 
             additional_rotation: (0.0, 0.0, 0.0),

@@ -185,6 +185,8 @@ pub struct KernelParams {
     pub reserved2:                f32, // 16
     pub ewa_coeffs_p:             [f32; 4], // 16
     pub ewa_coeffs_q:             [f32; 4], // 16
+    /// The input pixels that can be read: `source_rect` within the input buffer, as x0, y0, x1, y1 (exclusive)
+    pub source_bounds:            [i32; 4], // 16
 }
 unsafe impl bytemuck::Zeroable for KernelParams {}
 unsafe impl bytemuck::Pod for KernelParams {}
@@ -291,6 +293,14 @@ impl Stabilization {
         }
         ret
     }
+    /// The pixels of `rect` (see `get_rect`) inside the buffer, as x0, y0, x1, y1: a rect reaching outside it is read
+    /// there only, the rest is background
+    pub fn get_read_bounds(rect: [i32; 4], buffer_size: (usize, usize)) -> [i32; 4] {
+        let (w, h) = (buffer_size.0.min(i32::MAX as usize) as i32, buffer_size.1.min(i32::MAX as usize) as i32);
+        let x0 = rect[0].clamp(0, w);
+        let y0 = rect[1].clamp(0, h);
+        [x0, y0, rect[0].saturating_add(rect[2]).clamp(x0, w), rect[1].saturating_add(rect[3]).clamp(y0, h)]
+    }
 
     pub fn get_kernel_flags(&self, frame: usize, buffers: &Buffers) -> KernelParamsFlags {
         let mut kernel_flags = self.kernel_flags.clone();
@@ -388,6 +398,7 @@ impl Stabilization {
         }
 
         transform.kernel_params.source_rect = Self::get_rect(&buffers.input);
+        transform.kernel_params.source_bounds = Self::get_read_bounds(transform.kernel_params.source_rect, (buffers.input.size.0, buffers.input.size.1));
         transform.kernel_params.output_rect = Self::get_rect(&buffers.output);
 
         transform
@@ -405,6 +416,7 @@ impl Stabilization {
             if itm.kernel_params.input_rotation != buffers.input.rotation.unwrap_or(0.0) ||
                itm.kernel_params.output_rotation != buffers.output.rotation.unwrap_or(0.0) ||
                itm.kernel_params.source_rect != Self::get_rect(&buffers.input) ||
+               itm.kernel_params.source_bounds != Self::get_read_bounds(Self::get_rect(&buffers.input), (buffers.input.size.0, buffers.input.size.1)) ||
                itm.kernel_params.output_rect != Self::get_rect(&buffers.output) {
                 log::warn!("Updating stab params at {timestamp_us}");
                 insert = true;

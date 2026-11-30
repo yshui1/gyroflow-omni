@@ -56,11 +56,11 @@ pub fn sample_input_at(uv: Vec2, _coeffs: &[f32], input: &ImageType, params: &Ke
 
         let mut yp = 0; while yp < interpolation {
         //for yp in 0..params.interpolation {
-            if sy + yp >= params.source_rect.y as i32 && sy + yp < (params.source_rect.y + params.source_rect.w) as i32 {
+            if sy + yp >= params.source_bounds.y && sy + yp < params.source_bounds.w {
                 let mut xsum = Vec4::splat(0.0);
                 let mut xp = 0; while xp < interpolation {
                 // for xp in 0..params.interpolation {
-                    let pixel = if sx + xp >= params.source_rect.x as i32 && sx + xp < (params.source_rect.x + params.source_rect.z) as i32 {
+                    let pixel = if sx + xp >= params.source_bounds.x && sx + xp < params.source_bounds.z {
                         #[cfg(target_arch = "spirv")]
                         {
                             use spirv_std::image::{ ImageWithMethods, sample_with };
