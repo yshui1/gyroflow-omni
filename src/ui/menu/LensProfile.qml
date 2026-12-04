@@ -237,15 +237,12 @@ MenuItem {
                 lensDelay.value = controller.lens_metadata_delay_frames;
                 outputProjection.setValue(controller.output_projection);
             }
-            // A generated lens stays for the next file like any profile, made again for its size. Motion data with the
-            // focal length of every frame in its lens metadata gets none: with no profile, that's the lens already
-            if (focalLengthOnly.checked) {
-                if (controller.has_per_frame_focal_length) {
-                    root.restoreLensProfile();
-                } else if (is_main_video) {
-                    focalLengthOnly.inAdvanced = false; // The profile it was ticked over was the previous file's
-                    controller.load_focal_length_profile(focalLength.value);
-                }
+            // A generated lens stays for the next file like any profile, made again for its size, at the focal length of
+            // the new file's lens metadata where it has one (an anamorphic adapter on a Sony lens)
+            if (focalLengthOnly.checked && is_main_video) {
+                focalLengthOnly.inAdvanced = false; // The profile it was ticked over was the previous file's
+                focalLengthOnly.fillFromMetadata();
+                focalLengthOnly.load();
             }
         }
         function onLens_metadata_delay_changed(): void {
@@ -304,7 +301,7 @@ MenuItem {
                     lensInfo["Output projection"] = outputProjection.text;
 
                     const focalLengthOnlyMm = root.focalLengthOnlyOf(obj);
-                    focalLengthOnly.sync(focalLengthOnlyMm, !!obj.official);
+                    focalLengthOnly.sync(focalLengthOnlyMm, !!obj.official, obj.input_horizontal_stretch, obj.input_vertical_stretch);
                     if (focalLengthOnlyMm > 0) { // The checkbox tells the rest
                         lensInfo = { "Dimensions": lensInfo["Dimensions"], "Output projection": lensInfo["Output projection"] };
                     }
@@ -352,8 +349,9 @@ MenuItem {
                     root.input_horizontal_stretch = obj.input_horizontal_stretch > 0.01? obj.input_horizontal_stretch : 1.0;
                     root.input_vertical_stretch   = obj.input_vertical_stretch   > 0.01? obj.input_vertical_stretch   : 1.0;
 
-                    root.calibWidth  = obj.calib_dimension.w / root.input_horizontal_stretch;
-                    root.calibHeight = obj.calib_dimension.h / root.input_vertical_stretch;
+                    // Rounded: a calibration on the de-squeezed frame has a size in whole pixels
+                    root.calibWidth  = Math.round(obj.calib_dimension.w / root.input_horizontal_stretch);
+                    root.calibHeight = Math.round(obj.calib_dimension.h / root.input_vertical_stretch);
                     const coeffs = obj.fisheye_params.distortion_coeffs;
                     root.distortionCoeffs = coeffs;
                     const mtrx = obj.fisheye_params.camera_matrix;
@@ -384,13 +382,20 @@ MenuItem {
     }
 
     // The 35 mm equivalent focal length of a profile without any distortion (`controller.load_focal_length_profile`
-    // makes them), or 0 for a calibrated one
+    // makes them), or 0 for a calibrated one. An anamorphic one is calibrated on the de-squeezed frame, with the focal
+    // length of the spherical axis both ways: the 35 mm equivalent is against the recorded frame's diagonal
     function focalLengthOnlyOf(obj: var): real {
         const coeffs = obj.fisheye_params?.distortion_coeffs || [];
         const mtrx   = obj.fisheye_params?.camera_matrix || [];
         if (obj.distortion_model != "opencv_standard" || coeffs.some(x => x != 0) || mtrx.length != 3 || obj.interpolations) return 0;
-        const w = obj.calib_dimension.w, h = obj.calib_dimension.h;
-        return mtrx[0][0] * Math.sqrt(36*36 + 24*24) / Math.max(1, Math.sqrt(w*w + h*h));
+        const sx = obj.input_horizontal_stretch > 0.01? obj.input_horizontal_stretch : 1.0;
+        const sy = obj.input_vertical_stretch   > 0.01? obj.input_vertical_stretch   : 1.0;
+        const w = Math.max(1, obj.calib_dimension.w), h = Math.max(1, obj.calib_dimension.h);
+        // The recorded size, and the focal length in the de-squeezed frame (`generic_lens::squeezed_layout` scaled it
+        // with the calibration size's rounding)
+        const rw = Math.max(1, Math.round(w / sx)), rh = Math.max(1, Math.round(h / sy));
+        const f = mtrx[0][0] * rw * sx / w;
+        return f * Math.sqrt(36*36 + 24*24) / Math.sqrt(rw*rw + rh*rh);
     }
     // Unticked: the unofficial profile it was ticked over comes back (`controller.restore_lens_profile`), or no profile
     function restoreLensProfile(): void {
@@ -503,19 +508,37 @@ MenuItem {
         // puts back is loaded, and mustn't hide or move under the click
         property bool offered: true;
         property bool inAdvanced: false;
-        // With no profile, the focal length the lens metadata has for every frame is used, with no distortion. Where it
-        // has only millimetres with no sensor size to turn them into pixels, a generated profile would scale them against
-        // its 35 mm equivalent (`FrameTransform::get_lens_data_at_lens_timestamp`), wrong on any smaller sensor
-        readonly property bool shown: window.videoArea.vid.loaded && !controller.loading_gyro_in_progress && !controller.has_per_frame_focal_length && offered;
+        // Also with a focal length in the lens metadata of every frame (Sony), for an anamorphic adapter it knows nothing
+        // of: the generated profile then declares the metadata's starting millimetres, so a zoom is followed relative to
+        // them (`controller.load_focal_length_profile`), and the metadata's distortion gives way to none
+        readonly property bool shown: window.videoArea.vid.loaded && !controller.loading_gyro_in_progress && offered;
         property bool syncing: false;
         cb.onCheckedChanged: {
             if (focalLengthOnly.syncing) return;
-            if (focalLengthOnly.checked) controller.load_focal_length_profile(focalLength.value);
+            if (focalLengthOnly.checked) { focalLengthOnly.fillFromMetadata(); focalLengthOnly.load(); }
             else root.restoreLensProfile();
         }
+        // The anamorphic squeeze picked (1 = spherical), and whether it squeezes the recorded sensor's height
+        readonly property var squeezeOptions: [1.0, 1.25, 1.33, 1.5, 1.55, 1.6, 1.65, 1.8, 2.0];
+        readonly property real squeeze: squeezeRatio.currentIndex >= squeezeOptions.length? customSqueeze.value : squeezeOptions[squeezeRatio.currentIndex];
+        readonly property bool squeezeVertical: squeezeDirection.currentIndex == 1;
+        // The 35 mm equivalent of the lens metadata's focal length, where the clip has its sensor size (Sony), as the
+        // focal length: of the spherical axis for an anamorphic adapter, whose taking lens the camera reports
+        function fillFromMetadata(): void {
+            const mm = controller.metadata_focal_length_35mm();
+            if (mm > 0) {
+                focalLengthOnly.syncing = true;
+                focalLength.value = Math.round(mm * 10) / 10;
+                focalLengthOnly.syncing = false;
+            }
+        }
+        function load(): void {
+            controller.load_focal_length_profile(focalLength.value, focalLengthOnly.squeeze, focalLengthOnly.squeezeVertical);
+        }
         // Shows the lens that's loaded (`focalLengthOnlyOf`), without loading anything: a generated one of this focal
-        // length, or for 0 a calibrated one, which has it in Advanced when it's unofficial and nowhere when it's official
-        function sync(focal_length: real, official: bool): void {
+        // length, or for 0 a calibrated one, which has it in Advanced when it's unofficial and nowhere when it's official.
+        // A generated one's stretch is its squeeze
+        function sync(focal_length: real, official: bool, stretch_h: real, stretch_v: real): void {
             focalLengthOnly.syncing = true;
             if (focal_length > 0) {
                 // Ticked by a project or for the file before, not over a profile here: unticking leaves none
@@ -523,6 +546,14 @@ MenuItem {
                 focalLengthOnly.offered = true;
                 // The value comes back from the profile while it's being typed: only rounding apart, it's left alone
                 if (Math.abs(focalLength.value - focal_length) > 1e-6) focalLength.value = focal_length;
+                const sh = stretch_h > 0.01? stretch_h : 1.0, sv = stretch_v > 0.01? stretch_v : 1.0;
+                const squeeze = Math.max(sh, sv);
+                if (Math.abs(squeeze - focalLengthOnly.squeeze) > 1e-6) {
+                    const index = focalLengthOnly.squeezeOptions.findIndex(x => Math.abs(x - squeeze) < 1e-6);
+                    if (index < 0) customSqueeze.value = squeeze;
+                    squeezeRatio.currentIndex = index < 0? focalLengthOnly.squeezeOptions.length : index;
+                }
+                if (squeeze > 1.0 + 1e-6) squeezeDirection.currentIndex = sv > sh? 1 : 0;
             } else {
                 focalLengthOnly.offered = !official;
                 focalLengthOnly.inAdvanced = true;
@@ -556,7 +587,52 @@ MenuItem {
         Timer {
             id: focalLengthTimer;
             interval: 200;
-            onTriggered: if (focalLengthOnly.checked) controller.load_focal_length_profile(focalLength.value);
+            onTriggered: if (focalLengthOnly.checked) focalLengthOnly.load();
+        }
+        Label {
+            position: Label.LeftPosition;
+            text: qsTr("Anamorphic squeeze");
+            tooltip: qsTr("The squeeze of an anamorphic lens or adapter, None for a spherical lens. The focal length is then the one of the lens's spherical axis. The video is rendered de-squeezed.");
+            ComboBox {
+                id: squeezeRatio;
+                model: [qsTr("None"), "1.25x", "1.33x", "1.5x", "1.55x", "1.6x", "1.65x", "1.8x", "2x", qsTr("Custom")];
+                font.pixelSize: 12 * dpiScale;
+                width: parent.width;
+                currentIndex: 0;
+                onCurrentIndexChanged: if (focalLengthOnly.checked && !focalLengthOnly.syncing) focalLengthTimer.restart();
+            }
+        }
+        Label {
+            position: Label.LeftPosition;
+            text: qsTr("Custom squeeze");
+            visible: squeezeRatio.currentIndex >= focalLengthOnly.squeezeOptions.length;
+            NumberField {
+                id: customSqueeze;
+                width: parent.width;
+                height: 25 * dpiScale;
+                unit: "x";
+                precision: 3;
+                value: 1.333;
+                from: 1.0;
+                to: 3.0;
+                onValueChanged: if (focalLengthOnly.checked && !focalLengthOnly.syncing) focalLengthTimer.restart();
+            }
+        }
+        Label {
+            position: Label.LeftPosition;
+            text: qsTr("Squeeze direction");
+            tooltip: qsTr("The axis of the recorded sensor the lens squeezes, before the video rotation.") + "\n" +
+                     qsTr("Horizontal: the lens upright on the camera, also with the camera on its side.") + "\n" +
+                     qsTr("Vertical: a vertical anamorphic lens, or Vertiscope (the camera turned 90° and the lens turned back on its mount).");
+            visible: squeezeRatio.currentIndex > 0;
+            ComboBox {
+                id: squeezeDirection;
+                model: [qsTr("Horizontal"), qsTr("Vertical (Vertiscope)")];
+                font.pixelSize: 12 * dpiScale;
+                width: parent.width;
+                currentIndex: 0;
+                onCurrentIndexChanged: if (focalLengthOnly.checked && !focalLengthOnly.syncing) focalLengthTimer.restart();
+            }
         }
     }
 

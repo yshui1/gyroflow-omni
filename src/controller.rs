@@ -58,8 +58,9 @@ pub struct Controller {
     load_telemetry: qt_method!(fn(&self, url: QUrl, is_video: bool, player: QJSValue, sample_index: i32, project_version: u32)),
     load_lens_profile: qt_method!(fn(&mut self, url_or_id: QString)),
     reset_lens_profile: qt_method!(fn(&mut self)),
-    load_focal_length_profile: qt_method!(fn(&mut self, focal_length_35mm: f64)),
+    load_focal_length_profile: qt_method!(fn(&mut self, focal_length_35mm: f64, squeeze: f64, vertical: bool)),
     restore_lens_profile: qt_method!(fn(&mut self)),
+    metadata_focal_length_35mm: qt_method!(fn(&self) -> f64),
     clear_lens_profile: qt_method!(fn(&mut self)),
     get_preset_contents: qt_method!(fn(&mut self, url_or_id: QString) -> QString),
     export_lens_profile: qt_method!(fn(&mut self, url: QUrl, info: QJsonObject, upload: bool) -> bool),
@@ -1099,9 +1100,25 @@ impl Controller {
     }
     /// Replaces the lens with a distortion-free one of this 35 mm equivalent focal length (`LensProfile::from_focal_length`),
     /// for a file with no profile or an unofficial one. It's the lens of the project then, saved in it like any profile
-    fn load_focal_length_profile(&mut self, focal_length_35mm: f64) {
+    /// `squeeze` above 1: an anamorphic lens squeezing the recorded sensor's height (`vertical`: a vertical anamorphic lens,
+    /// Vertiscope) or width, rendered de-squeezed (`LensProfile::from_focal_length_squeezed`)
+    fn load_focal_length_profile(&mut self, focal_length_35mm: f64, squeeze: f64, vertical: bool) {
         let size = self.stabilizer.params.read().size;
-        let Some(profile) = core::lens_profile::LensProfile::from_focal_length(size.0, size.1, focal_length_35mm) else { return; };
+        let direction = if vertical { core::generic_lens::SqueezeDirection::Vertical } else { core::generic_lens::SqueezeDirection::Horizontal };
+        let Some(mut profile) = core::lens_profile::LensProfile::from_focal_length_squeezed(size.0, size.1, focal_length_35mm, squeeze, direction) else { return; };
+        // Lens metadata with a changing focal length in millimetres (a zoom, on Sony too): the projection follows it
+        // relative to the focal length the profile declares (`FrameTransform::get_lens_data_at_lens_timestamp`). In
+        // millimetres of the metadata, then, not the 35 mm equivalent, which would scale every frame by the crop factor:
+        // the clip's starting one, which the focal length given is taken to be (the panel fills it in from the metadata)
+        {
+            let gyro = self.stabilizer.gyro.read();
+            let md = gyro.file_metadata.read();
+            if md.lens_focal_length_varies() {
+                if let Some((mm, _)) = core::generic_lens::metadata_start_focal(&md, size.0) {
+                    profile.focal_length = Some(mm);
+                }
+            }
+        }
         let json = profile.get_json().unwrap_or_default();
         let replaced = std::mem::replace(&mut *self.stabilizer.lens.write(), profile);
         // An unofficial profile comes back with `restore_lens_profile`. A generated one is official, so a new focal
@@ -1113,6 +1130,16 @@ impl Controller {
         self.lens_changed();
         self.lens_profile_loaded(QString::from(json), QString::default(), QString::default());
         self.request_recompute();
+    }
+    /// The 35 mm equivalent of the focal length the clip's lens metadata starts with, where it has the sensor's size to
+    /// work it out (Sony: pixel pitch and capture area), 0 otherwise. For an anamorphic adapter it's the spherical axis's
+    fn metadata_focal_length_35mm(&self) -> f64 {
+        let size = self.stabilizer.params.read().size;
+        let gyro = self.stabilizer.gyro.read();
+        let md = gyro.file_metadata.read();
+        core::generic_lens::metadata_start_focal(&md, size.0)
+            .and_then(|(_, px)| px)
+            .map_or(0.0, |px| core::generic_lens::equivalent_35mm(px, size.0, size.1))
     }
     /// Puts back the unofficial profile `load_focal_length_profile` replaced, or no profile when it replaced none
     fn restore_lens_profile(&mut self) {
