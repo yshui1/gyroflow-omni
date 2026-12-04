@@ -3,17 +3,20 @@
 #include <mdk/FrameReader.h>
 #include <mdk/MediaInfo.h>
 #include <Windows.h>
+#include <winver.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #ifndef _M_X64
 #error The X-OCN reader requires the Windows x64 Sony RAW SDK.
@@ -156,6 +159,38 @@ struct Clip {
     }
 };
 
+// The major number of a DLL's file version, or 0.
+unsigned fileMajorVersion(const std::filesystem::path& dll) {
+    DWORD handle = 0;
+    const auto size = GetFileVersionInfoSizeW(dll.c_str(), &handle);
+    if (!size)
+        return 0;
+    std::vector<std::byte> info(size);
+    VS_FIXEDFILEINFO* fixed = nullptr;
+    UINT length = 0;
+    if (!GetFileVersionInfoW(dll.c_str(), 0, size, info.data())
+        || !VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &length) || !fixed)
+        return 0;
+    return HIWORD(fixed->dwFileVersionMS);
+}
+
+// Applications that install Sony RAW Development SDK 6, for when nothing names the DLL. Adobe's
+// DynamicLinkMediaServer carries SDK 5, which this reader can't use, so the file version is checked.
+std::filesystem::path installedSdk() {
+    wchar_t programFiles[MAX_PATH];
+    const auto size = GetEnvironmentVariableW(L"ProgramFiles", programFiles, DWORD(std::size(programFiles)));
+    if (!size || size >= std::size(programFiles))
+        return {};
+    const std::filesystem::path root(programFiles);
+    for (const auto& candidate : {root / L"Blackmagic Design" / L"DaVinci Resolve" / L"SonyRawDev.dll"}) {
+        std::error_code error;
+        if (std::filesystem::is_regular_file(candidate, error) && fileMajorVersion(candidate) == 6)
+            return candidate;
+    }
+    return {};
+}
+
+// GYROFLOW_SONY_RAW_DLL, else the path in SonyRawDev.path beside the executable, else an installed copy.
 std::filesystem::path configuredSdk() {
     wchar_t path[32768];
     const auto size = GetEnvironmentVariableW(L"GYROFLOW_SONY_RAW_DLL", path, DWORD(std::size(path)));
@@ -169,12 +204,14 @@ std::filesystem::path configuredSdk() {
     std::ifstream file(config, std::ios::binary);
     std::string line;
     if (!std::getline(file, line))
-        return {};
+        return installedSdk();
     if (!line.empty() && line.back() == '\r')
         line.pop_back();
     std::string_view utf8(line);
     if (utf8.starts_with("\xEF\xBB\xBF"))
         utf8.remove_prefix(3);
+    if (utf8.empty())
+        return installedSdk();
     return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }
 

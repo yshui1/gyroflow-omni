@@ -13,3 +13,5 @@ setup_mdk_plugin(mdk-xocn)
 target_sources(mdk-xocn PRIVATE Reader.cpp mdk-xocn.def)
 target_compile_features(mdk-xocn PRIVATE cxx_std_23)
 target_compile_definitions(mdk-xocn PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+# GetFileVersionInfoW, to tell Sony RAW SDK 6 from older copies other applications install
+target_link_libraries(mdk-xocn PRIVATE version)

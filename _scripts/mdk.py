@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Fetch the MDK SDK into ext/mdk-sdk and build the Canon CRM plugin against it.
+"""Fetch the MDK SDK into ext/mdk-sdk and build the Canon CRM and Sony X-OCN plugins against it.
 
-    python _scripts/mdk.py --os windows|linux|macos --arch x86_64|aarch64 [--crm-rev REV] [--no-crm]
+    python _scripts/mdk.py --os windows|linux|macos --arch x86_64|aarch64 [--crm-rev REV] [--no-crm] [--no-xocn]
+                           [--sdk-from DIR]
 
 MDK plugins use its C++ ABI, which changes between nightlies without notice, so a
 plugin works only with the libmdk it was built against. This script downloads
@@ -11,6 +12,14 @@ MDK's own (mdk-braw, mdk-r3d). qml-video-rs builds against the same directory
 through MDK_SDK and copies libmdk and the plugins next to Gyroflow from it.
 
 MDK_CRM_DIR builds the plugin from a local checkout instead of the pinned one.
+
+On Windows x64 the Sony X-OCN reader (src/external_sdk/xocn) is built against the
+same SDK and installed beside mdk-crm. qml-video-rs doesn't copy it, so the deploy
+recipe takes it from the SDK itself.
+
+--sdk-from DIR installs a local SDK, which must already hold its matching ABI headers
+(include/abi/mdk), instead of today's nightly: for building a release against the SDK
+the plugins were tested with.
 
 When the nightly's ABI headers and its SDK come from different builds, the SDK
 already in ext/mdk-sdk is kept, if its own two halves matched, and the plugin
@@ -368,15 +377,10 @@ def newest_clang(env):
     return which(["clang"], env), which(["clang++"], env)
 
 
-def build_crm(target_os, ext_dir, sdk, rev):
-    src = crm_source(ext_dir, rev)
-    build = os.path.join(src, "build-gyroflow")
-    shutil.rmtree(build, ignore_errors=True)  # compilers or the SDK may have changed
+def cmake_toolchain(target_os, ext_dir):
+    """(env, cmake, args) to configure a plugin with the compiler libmdk is built with, and Ninja."""
     env = dict(os.environ)
-    # The Rust core's cargo cache stays in ext/, also when building from MDK_CRM_DIR.
-    args = ["-S", src, "-B", build, "-DCMAKE_BUILD_TYPE=RelWithDebInfo", f"-DMDKSDK={sdk}",
-            f"-DCORE_TARGET_DIR={os.path.join(ext_dir, 'mdk-crm-target')}"]
-
+    args = []
     if target_os == "windows":
         env = msvc_env()
         llvm = [d for d in (os.environ.get("LIBCLANG_PATH"), os.path.join(ext_dir, "llvm", "bin"),
@@ -416,6 +420,17 @@ def build_crm(target_os, ext_dir, sdk, rev):
         args += ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
     elif target_os == "windows":
         raise RuntimeError("ninja not found")
+    return env, cmake, args
+
+
+def build_crm(target_os, ext_dir, sdk, rev):
+    src = crm_source(ext_dir, rev)
+    build = os.path.join(src, "build-gyroflow")
+    shutil.rmtree(build, ignore_errors=True)  # compilers or the SDK may have changed
+    env, cmake, args = cmake_toolchain(target_os, ext_dir)
+    # The Rust core's cargo cache stays in ext/, also when building from MDK_CRM_DIR.
+    args += ["-S", src, "-B", build, "-DCMAKE_BUILD_TYPE=RelWithDebInfo", f"-DMDKSDK={sdk}",
+             f"-DCORE_TARGET_DIR={os.path.join(ext_dir, 'mdk-crm-target')}"]
     # The caller's target dir would otherwise also hold the plugin's cargo build.
     env.pop("CARGO_TARGET_DIR", None)
     subprocess.run([cmake, *args], check=True, env=env)
@@ -436,23 +451,80 @@ def build_crm(target_os, ext_dir, sdk, rev):
     return os.path.join(dst, files[0])
 
 
+def build_xocn(ext_dir, sdk):
+    """The Sony X-OCN reader, Windows x64 only: built from src/external_sdk/xocn and installed in the SDK's bin."""
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "external_sdk", "xocn")
+    build = os.path.join(ext_dir, "mdk-xocn-build")
+    shutil.rmtree(build, ignore_errors=True)  # compilers or the SDK may have changed
+    env, cmake, args = cmake_toolchain("windows", ext_dir)
+    args += ["-S", os.path.abspath(src), "-B", build, "-DCMAKE_BUILD_TYPE=RelWithDebInfo", f"-DMDK_SDK={sdk}"]
+    subprocess.run([cmake, *args], check=True, env=env)
+    subprocess.run([cmake, "--build", build, "--parallel"], check=True, env=env)
+    dst = os.path.join(sdk, "bin", "x64")
+    if not os.path.exists(os.path.join(build, "mdk-xocn.dll")):
+        raise RuntimeError("the build produced no mdk-xocn.dll")
+    for f in ("mdk-xocn.dll", "mdk-xocn.pdb"):
+        p = os.path.join(build, f)
+        if os.path.exists(p):
+            shutil.copy2(p, dst)
+    return os.path.join(dst, "mdk-xocn.dll")
+
+
+def install_local_sdk(target_os, ext_dir, src):
+    """Puts a copy of the SDK at `src`, which holds its own ABI headers, in ext/mdk-sdk."""
+    src = os.path.abspath(src)
+    for rel in (os.path.join("include", "abi", "mdk", "FrameReader.h"), LIBMDK[target_os]):
+        if not os.path.isfile(os.path.join(src, rel)):
+            raise SystemExit(f"[mdk] {src} is not an MDK SDK with its ABI headers: it has no {rel}")
+    dst = os.path.join(ext_dir, "mdk-sdk")
+    if os.path.normcase(src) == os.path.normcase(os.path.abspath(dst)):
+        return dst
+    new, old = os.path.join(ext_dir, ".mdk-sdk-new"), os.path.join(ext_dir, ".mdk-sdk-old")
+    for p in (new, old):
+        if os.path.exists(p):
+            shutil.rmtree(p)
+    shutil.copytree(src, new, symlinks=True)
+    # Fresh modification times: qml-video-rs reruns its build script, and copies this libmdk again.
+    now = time.time()
+    for root, _, files in os.walk(new):
+        for f in files:
+            p = os.path.join(root, f)
+            if not os.path.islink(p):
+                os.utime(p, (now, now))
+    if os.path.exists(dst):
+        os.rename(dst, old)
+    os.rename(new, dst)
+    shutil.rmtree(old, ignore_errors=True)
+    log(f"installed the SDK from {src}")
+    return dst
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--os", required=True, choices=sorted(SDK_ARCHIVE))
     ap.add_argument("--arch", default="x86_64")
     ap.add_argument("--ext", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ext"))
     ap.add_argument("--crm-rev", default="master", help="mdk-crm commit, tag or 'master'")
-    ap.add_argument("--no-crm", action="store_true", help="only fetch the SDK")
+    ap.add_argument("--no-crm", action="store_true", help="don't build the Canon CRM plugin")
+    ap.add_argument("--no-xocn", action="store_true", help="don't build the Sony X-OCN reader")
+    ap.add_argument("--sdk-from", metavar="DIR", help="install this local SDK (with its ABI headers) instead of the nightly")
     a = ap.parse_args()
     ext_dir = os.path.abspath(a.ext)
     os.makedirs(ext_dir, exist_ok=True)
 
     # The Canon SDK exists for Windows x64, Linux x64 and macOS (universal).
     supported = a.os == "macos" or a.arch == "x86_64"
-    sdk, mismatch, kept = fetch_sdk(a.os, ext_dir, need_pair=supported and not a.no_crm)
+    xocn_supported = a.os == "windows" and a.arch == "x86_64"
+    if a.sdk_from:
+        sdk, mismatch, kept = install_local_sdk(a.os, ext_dir, a.sdk_from), None, None
+    else:
+        need_pair = (supported and not a.no_crm) or (xocn_supported and not a.no_xocn)
+        sdk, mismatch, kept = fetch_sdk(a.os, ext_dir, need_pair=need_pair)
     version, abi = abi_info(sdk)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     info = {"mdk": version, "abi": abi, "pair": mismatch or "matched", "crm_plugin": "not built yet", "fetched": now}
+    if a.sdk_from:
+        info["fetched"] = f"{now} from {os.path.abspath(a.sdk_from)}"
     if kept:
         info["fetched"] = kept[0].get("fetched", "at an unknown time")
         info["nightly_skipped"] = f"{now}: {kept[1]}"
@@ -484,6 +556,25 @@ def main():
             log(f"WARNING: the CRM plugin was not built ({e}); Gyroflow builds without .CRM playback")
     log(f"CRM plugin: {note}")
     info["crm_plugin"] = note
+    write_info()
+
+    if a.no_xocn:
+        note = "not built (--no-xocn)"
+    elif not xocn_supported:
+        note = f"not built: the Sony RAW SDK is Windows x64 only, not {a.os} {a.arch}"
+    elif mismatch:
+        note = f"not built: the ABI headers and the SDK are from {MISMATCH_NOTE} ({mismatch})"
+        log("WARNING: the X-OCN reader was not built; Gyroflow builds without X-OCN playback. Run again later.")
+    else:
+        try:
+            note = build_xocn(ext_dir, sdk)
+        except (RuntimeError, subprocess.CalledProcessError, OSError) as e:
+            if strict():
+                raise SystemExit(f"[mdk] building the X-OCN reader failed: {e}")
+            note = f"not built: {e}"
+            log(f"WARNING: the X-OCN reader was not built ({e}); Gyroflow builds without X-OCN playback")
+    log(f"X-OCN reader: {note}")
+    info["xocn_plugin"] = note
     write_info()
 
 

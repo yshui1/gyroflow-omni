@@ -91,11 +91,12 @@ install-deps:
     }
     # ――――――――――――――――――――――――――――――――――――――― LLVM ――――――――――――――――――――――――――――――――――――――――
 
-    # MDK SDK and the CRM plugin built against it
+    # MDK SDK and the CRM and X-OCN plugins built against it
     just -f "{{justfile()}}" mdk
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# Fetch the current MDK nightly into ext/mdk-sdk and build the CRM plugin against it (see common.just)
+# Fetch the current MDK nightly into ext/mdk-sdk and build the CRM and X-OCN plugins against it (see common.just).
+# `just mdk --sdk-from DIR` installs a local SDK with its ABI headers instead of the nightly.
 [no-cd]
 mdk *param:
     #!powershell
@@ -164,6 +165,8 @@ deploy:
     }
 
     cargo build --profile deploy --target $Target
+    # 'Stop' doesn't cover native commands: without this, a failed build packages the previous gyroflow.exe
+    if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
 
     $TargetDir   = resolve-path "{{ProjectDir}}\_deployment\_binaries\win64"
     $QtDir       = resolve-path "{{QtPath}}\.."
@@ -275,11 +278,20 @@ deploy:
     $zlib | Copy-Item -Destination "$TargetDir\"
     del "$TargetDir\opencv_*videoio*"
 
-    # Copy Gyroflow
+    # Copy Gyroflow. MDK plugins left from an earlier build may not match this mdk.dll.
+    Remove-Item "$TargetDir\mdk-*.dll", "$TargetDir\mdk-*.pdb" -ErrorAction SilentlyContinue
     xcopy /Y "$CargoTarget\mdk.dll"                                      "$TargetDir\"
     xcopy /Y "$CargoTarget\mdk-braw.dll"                                 "$TargetDir\"
     xcopy /Y "$CargoTarget\mdk-r3d.dll"                                  "$TargetDir\"
     if (Test-Path "$CargoTarget\mdk-crm.dll") { xcopy /Y "$CargoTarget\mdk-crm.dll" "$TargetDir\" }
+    # The Sony X-OCN reader, which `just mdk` builds into the SDK beside mdk-crm. qml-video-rs doesn't copy it.
+    $XocnDll = Join-Path "{{MdkSdk}}" "bin\x64\mdk-xocn.dll"
+    if ("{{Arch}}" -ne "aarch64" -and (Test-Path $XocnDll)) { xcopy /Y $XocnDll "$TargetDir\" }
+    # An Omni release must carry both plugins, built against the mdk.dll copied above (see `just mdk`)
+    if ("$Env:OMNI_RELEASE" -eq "1" -and "{{Arch}}" -ne "aarch64") {
+        $missing = @("mdk-crm.dll", "mdk-xocn.dll") | Where-Object { -not (Test-Path "$TargetDir\$_") }
+        if ($missing) { throw "No $($missing -join ', ') in the build. Run: just mdk --sdk-from <the tested MDK SDK>" }
+    }
     echo F | xcopy /Y "$CargoTarget\gyroflow.exe"                        "$TargetDir\Gyroflow.exe"
     xcopy /Y "$ProjectDir\_deployment\windows\Gyroflow_with_console.bat" "$TargetDir\"
     # xcopy /Y /E "$ProjectDir\resources\camera_presets\*"                 "$TargetDir\camera_presets\"
@@ -307,6 +319,8 @@ deploy:
         Invoke-WebRequest -URI "https://api.gyroflow.xyz/sdk/shaderc_shared.dll" -OutFile "$TargetDir\shaderc_shared.dll"
     }
 
+    # 7z adds to an existing archive, which would keep files no longer in the build
+    Remove-Item "$ProjectDir\_deployment\_binaries\Gyroflow-{{NameSuffix}}.zip" -ErrorAction SilentlyContinue
     7z a $ProjectDir\_deployment\_binaries\Gyroflow-{{NameSuffix}}.zip $TargetDir\*
 
 [no-cd]

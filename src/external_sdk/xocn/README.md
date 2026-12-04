@@ -11,6 +11,8 @@ cmake -S src/external_sdk/xocn -B target/mdk-xocn -G "NMake Makefiles" -DCMAKE_C
 cmake --build target/mdk-xocn
 ```
 
-Place `mdk-xocn.dll` beside the Gyroflow executable and matching MDK runtime. In the same folder, write the absolute path of a locally available Sony RAW Development SDK 6.0 DLL to `SonyRawDev.path` as one line of UTF-8 text. `GYROFLOW_SONY_RAW_DLL` overrides that file when set. The test used Sony RAW Development SDK 6.0.0.06160_7101. The Sony library is loaded at runtime and is outside this build. [Sony RAW SDK program](https://pro.sony/s3/2026/10/28072308/Sony_X-OCN_WhitePaper_v3.1.pdf#page=21)
+`just mdk` builds this reader into the MDK SDK beside `mdk-crm`, and `just deploy` ships it with the matching `mdk.dll`. For a release, build against the SDK the reader was tested with: `just mdk --sdk-from <that SDK>`.
+
+Place `mdk-xocn.dll` beside the Gyroflow executable and matching MDK runtime. The reader looks for the Sony RAW Development SDK 6.0 DLL in this order: the path in `GYROFLOW_SONY_RAW_DLL`; the absolute path written as one line of UTF-8 text to `SonyRawDev.path` in the executable's folder; the copy DaVinci Resolve installs (`%ProgramFiles%\Blackmagic Design\DaVinci Resolve\SonyRawDev.dll`), if its file version is 6. The test used Sony RAW Development SDK 6.0.0.06160_7101. The Sony library is loaded at runtime and is outside this build. [Sony RAW SDK program](https://pro.sony/s3/2026/10/28072308/Sony_X-OCN_WhitePaper_v3.1.pdf#page=21)
 
 The Windows adapter uses the RAW control and buffer layout documented by [Dec18studios/fx5-xocn-tools](https://github.com/Dec18studios/fx5-xocn-tools).
