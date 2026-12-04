@@ -1524,7 +1524,62 @@ Do you want to submit your profile?</source>
       <source>%1–%2 mm</source>
       <translation>%1–%2 毫米</translation>
     </message>
-  </context>
+      <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>Anamorphic squeeze</source>
+      <translation>变形压缩比</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>The squeeze of an anamorphic lens or adapter, None for a spherical lens. The focal length is then the one of the lens&apos;s spherical axis. The video is rendered de-squeezed.</source>
+      <translation>变形镜头或变形适配器的压缩比，球面镜头选择“无”。此时焦距为镜头球面轴向的焦距。视频会以解压缩后的画面渲染。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>None</source>
+      <translation>无</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>Custom</source>
+      <translation>自定义</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>Custom squeeze</source>
+      <translation>自定义压缩比</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>Squeeze direction</source>
+      <translation>压缩方向</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>The axis of the recorded sensor the lens squeezes, before the video rotation.</source>
+      <translation>镜头压缩的是所记录传感器的哪个轴向（视频旋转之前）。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>Horizontal: the lens upright on the camera, also with the camera on its side.</source>
+      <translation>水平：镜头正装在机身上，机身侧放时亦然。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>Vertical: a vertical anamorphic lens, or Vertiscope (the camera turned 90° and the lens turned back on its mount).</source>
+      <translation>垂直：垂直变形镜头，或 Vertiscope（机身旋转 90°，镜头在卡口上转回水平）。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>Horizontal</source>
+      <translation>水平</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/LensProfile.qml" line="0"/>
+      <source>Vertical (Vertiscope)</source>
+      <translation>垂直（Vertiscope）</translation>
+    </message>
+</context>
   <context>
     <name>LensProfileSearchDelegate</name>
     <message>

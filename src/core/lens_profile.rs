@@ -248,21 +248,32 @@ impl LensProfile {
     /// that has no distortion to correct: a rectilinear lens, or one corrected in camera. The 35 mm equivalent is the
     /// diagonal field of view of a 36x24 mm frame
     pub fn from_focal_length(width: usize, height: usize, focal_length_35mm: f64) -> Option<Self> {
+        Self::from_focal_length_squeezed(width, height, focal_length_35mm, 1.0, crate::generic_lens::SqueezeDirection::Horizontal)
+    }
+
+    /// `from_focal_length` for an anamorphic lens of `squeeze` along `direction` of the recorded sensor (see
+    /// `generic_lens`): the 35 mm equivalent is the one of its spherical axis, the recorded frame's diagonal against
+    /// 36x24 mm; across the squeeze it sees `squeeze` times wider. Laid out like a calibration on the de-squeezed frame
+    /// (`generic_lens::squeezed_layout`), the app renders it de-squeezed
+    pub fn from_focal_length_squeezed(width: usize, height: usize, focal_length_35mm: f64, squeeze: f64, direction: crate::generic_lens::SqueezeDirection) -> Option<Self> {
         if width == 0 || height == 0 || !focal_length_35mm.is_finite() || focal_length_35mm <= 0.0 { return None; }
         let (w, h) = (width as f64, height as f64);
         let f = focal_length_35mm * (w * w + h * h).sqrt() / (36.0f64 * 36.0 + 24.0 * 24.0).sqrt();
+        let generic = crate::generic_lens::GenericLens { squeeze, direction, ..Default::default() };
+        let stretch = generic.stretch();
+        let (calib_dimension, camera_matrix) = crate::generic_lens::squeezed_layout(width, height, (f, f), stretch);
 
         let mut profile = Self {
-            calib_dimension: Dimensions { w: width, h: height },
-            orig_dimension:  Dimensions { w: width, h: height },
-            input_horizontal_stretch: 1.0,
-            input_vertical_stretch:   1.0,
+            calib_dimension: calib_dimension.clone(),
+            orig_dimension:  calib_dimension,
+            input_horizontal_stretch: stretch.0,
+            input_vertical_stretch:   stretch.1,
             official: true,
             distortion_model: Some("opencv_standard".into()),
             focal_length: Some(focal_length_35mm),
             crop_factor: Some(1.0),
             fisheye_params: CameraParams {
-                camera_matrix: vec![[f, 0.0, w / 2.0], [0.0, f, h / 2.0], [0.0, 0.0, 1.0]],
+                camera_matrix,
                 // Zero, but there: with fewer than 4 the focal length in the lens metadata of the file takes over
                 // (`FrameTransform::get_lens_data_at_lens_timestamp`)
                 distortion_coeffs: vec![0.0; 8],
@@ -270,6 +281,14 @@ impl LensProfile {
             },
             ..Default::default()
         };
+        if generic.is_anamorphic() {
+            profile.lens_model = format!("Anamorphic {}x {}", (generic.valid_squeeze() * 100.0).round() / 100.0,
+                match direction { crate::generic_lens::SqueezeDirection::Horizontal => "horizontal", crate::generic_lens::SqueezeDirection::Vertical => "vertical" });
+            // The export size the app sets when it loads the profile: the de-squeezed frame
+            // (even, for the encoders)
+            let even = |v: usize| (v + 1) / 2 * 2;
+            profile.output_dimension = Some(Dimensions { w: even(profile.calib_dimension.w), h: even(profile.calib_dimension.h) });
+        }
         profile.init();
         profile.finalize();
         Some(profile)

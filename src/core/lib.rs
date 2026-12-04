@@ -5,6 +5,7 @@
 pub mod gyro_source;
 pub mod imu_integration;
 pub mod lens_profile;
+pub mod generic_lens;
 pub mod lens_profile_database;
 pub mod calibration;
 pub mod synchronization;
