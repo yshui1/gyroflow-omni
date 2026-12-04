@@ -54,7 +54,7 @@ impl MDKProcessor {
         Self::open(url, url, custom_decoder, format)
     }
 
-    #[cfg(all(feature = "opencv", target_os = "windows", target_arch = "x86_64"))]
+    #[cfg(all(feature = "opencv", any(all(target_os = "windows", target_arch = "x86_64"), target_os = "macos")))]
     pub fn from_xocn(url: &str) -> Self {
         use crate::external_sdk::xocn;
         Self::open(url, &xocn::player_url(url), xocn::DECODER.into(), ffmpeg_next::format::Pixel::RGBA)

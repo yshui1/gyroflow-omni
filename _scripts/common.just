@@ -48,7 +48,7 @@ export MACOSX_DEPLOYMENT_TARGET := "10.15"
 
 # ――――――――――――――――――――――――――――――――――――――― MDK ―――――――――――――――――――――――――――――――――――――――――――
 # `just mdk` (run by install-deps) fetches the MDK SDK into MdkSdk and builds the Canon CRM plugin
-# (github.com/gyroflow/mdk-crm, at MdkCrmRev) and, on Windows x64, the Sony X-OCN reader against it.
+# (github.com/gyroflow/mdk-crm, at MdkCrmRev) and, on Windows x64 and macOS, the Sony X-OCN reader against it.
 # MDK plugins only work with the libmdk they were built against, so the desktop builds take libmdk
 # from there too (MDK_SDK, read by qml-video-rs).
 MdkSdk := ExtDir / "mdk-sdk/"

@@ -154,7 +154,7 @@ fn entry() {
         MDKVideoItem::setGlobalOption("plugins", "mdk-braw");
     } else if !cfg!(target_os = "android") {
         let plugins = "mdk-braw:mdk-r3d:mdk-crm";
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(any(all(target_os = "windows", target_arch = "x86_64"), target_os = "macos"))]
         let plugins = if external_sdk::xocn::enabled() { "mdk-braw:mdk-r3d:mdk-crm:mdk-xocn" } else { plugins };
         MDKVideoItem::setGlobalOption("plugins", plugins);
         // Where external_sdk installs the Canon SDK (with CanonLUTs) for mdk-crm

@@ -18,7 +18,7 @@ pub struct VideoProcessor<'a> {
 impl<'a> VideoProcessor<'a> {
     #[cfg(feature = "opencv")]
     pub fn for_calibration(url: &str, gpu_decoding: bool, decoder_options: Dictionary, _is_xocn: bool) -> Result<Self, FFmpegError> {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(any(all(target_os = "windows", target_arch = "x86_64"), target_os = "macos"))]
         if _is_xocn {
             return Ok(Self { inner: Processor::Mdk(MDKProcessor::from_xocn(url)) });
         }

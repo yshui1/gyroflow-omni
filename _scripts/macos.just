@@ -107,11 +107,11 @@ install-deps:
         cp -R include ../ffmpeg-arm64/include
     fi
 
-    # MDK SDK and the CRM plugin built against it
+    # MDK SDK and the CRM plugin and X-OCN reader built against it
     just -f "{{justfile()}}" mdk
 
-# Fetch the current MDK nightly into ext/mdk-sdk and build the CRM plugin against it (see common.just).
-# The plugin goes into mdk.framework beside MDK's own, so it ships and is signed with it.
+# Fetch the current MDK nightly into ext/mdk-sdk and build the CRM plugin and the Sony X-OCN reader against it
+# (see common.just). The plugins go into mdk.framework beside MDK's own, so they ship and are signed with it.
 [no-cd]
 mdk *param:
     #!/bin/bash
@@ -220,6 +220,19 @@ deploy *param:
         strip "$PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/MacOS/gyroflow"
         cp -Rf "$PROJECT_DIR/target/Frameworks/mdk.framework" "$PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/Frameworks/" || true
         cp -Rf "$PROJECT_DIR/target/x86_64-apple-darwin/Frameworks/mdk.framework" "$PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/Frameworks/"
+        # The Sony X-OCN reader, which `just mdk` builds into the SDK's mdk.framework beside mdk-crm. qml-video-rs copies
+        # that framework only when its build script reruns, so take the reader from the SDK itself.
+        AppMdk="$PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/Frameworks/mdk.framework/Versions/A"
+        rm -f "$AppMdk/libmdk-xocn.dylib"
+        if [ -f "{{MdkSdk}}/lib/mdk.framework/Versions/A/libmdk-xocn.dylib" ]; then
+            cp -f "{{MdkSdk}}/lib/mdk.framework/Versions/A/libmdk-xocn.dylib" "$AppMdk/"
+        fi
+        # An Omni release must carry both plugins, built against the libmdk copied above (see `just mdk`)
+        if [ "$OMNI_RELEASE" == "1" ]; then
+            for plugin in libmdk-crm.dylib libmdk-xocn.dylib; do
+                [ -f "$AppMdk/$plugin" ] || { echo "No $plugin in the build. Run: just mdk --sdk-from <the tested MDK SDK>"; exit 1; }
+            done
+        fi
         # cp -Rf "$PROJECT_DIR/resources/camera_presets"        "$PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/Resources/"
         # rm -rf "$PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/Resources/camera_presets/.git"
         cp -f "$PROJECT_DIR/resources/camera_presets/profiles.cbor.gz" "$PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/Resources/camera_presets/profiles.cbor.gz"
@@ -341,9 +354,15 @@ deploy *param:
                 -path "*/Headers/*" -or -path "*/A/Resources/*" -or -name "CodeResources" -or -name "module.modulemap" \) -type f | sort | xargs -r \
                 codesign -vvvv --strict --options runtime --timestamp --force -s $SIGNING_FINGERPRINT
 
-            codesign -vvvv --strict --options runtime --timestamp --force -s $SIGNING_FINGERPRINT $PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/MacOS/gyroflow
+            # The X-OCN reader loads the Sony RAW SDK that DaVinci Resolve installs, which Blackmagic signs:
+            # the hardened runtime refuses a library from another team without this entitlement.
+            Entitlements="$(mktemp -d)/gyroflow.entitlements"
+            /usr/libexec/PlistBuddy -x -c "Add :com.apple.security.cs.disable-library-validation bool true" "$Entitlements"
 
-            codesign -vvvv --strict --options runtime --timestamp --force -s $SIGNING_FINGERPRINT $PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app
+            codesign -vvvv --strict --options runtime --timestamp --force -s $SIGNING_FINGERPRINT --entitlements "$Entitlements" $PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app/Contents/MacOS/gyroflow
+
+            codesign -vvvv --strict --options runtime --timestamp --force -s $SIGNING_FINGERPRINT --entitlements "$Entitlements" $PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app
+            rm -rf "$(dirname "$Entitlements")"
 
             codesign -vvvv --deep --verify $PROJECT_DIR/_deployment/_binaries/mac/Gyroflow.app
         else

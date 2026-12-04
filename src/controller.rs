@@ -445,12 +445,12 @@ impl Controller {
         }
         // Give MDK's X-OCN reader its own suffix so regular MXF files still use FFmpeg.
         self.source_video_size = None;
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(any(all(target_os = "windows", target_arch = "x86_64"), target_os = "macos"))]
         if filename.to_ascii_lowercase().ends_with(".mxf") {
             self.source_video_size = crate::external_sdk::xocn::source_size(&url);
         }
         let player_url = url.clone();
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(any(all(target_os = "windows", target_arch = "x86_64"), target_os = "macos"))]
         let player_url = if self.source_video_size.is_some() {
             custom_decoder = crate::external_sdk::xocn::DECODER.into();
             crate::external_sdk::xocn::player_url(&url)

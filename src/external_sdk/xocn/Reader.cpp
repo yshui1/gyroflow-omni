@@ -2,8 +2,14 @@
 
 #include <mdk/FrameReader.h>
 #include <mdk/MediaInfo.h>
+#ifdef _WIN32
 #include <Windows.h>
 #include <winver.h>
+#else
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <cstdlib>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -18,8 +24,16 @@
 #include <thread>
 #include <vector>
 
-#ifndef _M_X64
+#if defined(_WIN32) && !defined(_M_X64)
 #error The X-OCN reader requires the Windows x64 Sony RAW SDK.
+#elif !defined(_WIN32) && !defined(__APPLE__)
+#error The X-OCN reader requires the Sony RAW SDK for Windows x64 or macOS.
+#endif
+
+#ifdef _WIN32
+#define XOCN_EXPORT extern "C"
+#else
+#define XOCN_EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
 namespace {
@@ -159,6 +173,7 @@ struct Clip {
     }
 };
 
+#ifdef _WIN32
 // The major number of a DLL's file version, or 0.
 unsigned fileMajorVersion(const std::filesystem::path& dll) {
     DWORD handle = 0;
@@ -214,22 +229,76 @@ std::filesystem::path configuredSdk() {
         return installedSdk();
     return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }
+#else
+// The executable's folder.
+std::filesystem::path executableDir() {
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) != 0)
+        return {};
+    path.resize(std::strlen(path.c_str()));
+    std::error_code error;
+    const auto resolved = std::filesystem::canonical(path, error);
+    return (error ? std::filesystem::path(path) : resolved).parent_path();
+}
 
-// Sony RAW Development SDK 6 on Windows x64. The layout follows RawDevControl6 and
-// RawDevBuffer as used by Dec18studios/fx5-xocn-tools (MIT). The SDK is supplied locally.
+// The copy DaVinci Resolve (free and Studio) installs. Its getVersion is checked when the reader opens a clip.
+std::filesystem::path installedSdk() {
+    const std::filesystem::path candidate = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/libSonyRawDev.dylib";
+    std::error_code error;
+    return std::filesystem::is_regular_file(candidate, error) ? candidate : std::filesystem::path{};
+}
+
+// GYROFLOW_SONY_RAW_DLL, else the path in SonyRawDev.path in ~/Library/Application Support/Gyroflow
+// (the app bundle is sealed by its signature) or beside the executable, else an installed copy.
+std::filesystem::path configuredSdk() {
+    if (const char* path = std::getenv("GYROFLOW_SONY_RAW_DLL"))
+        return std::filesystem::path(path);
+    std::vector<std::filesystem::path> configs;
+    if (const char* home = std::getenv("HOME"); home && *home)
+        configs.push_back(std::filesystem::path(home) / "Library/Application Support/Gyroflow/SonyRawDev.path");
+    if (const auto dir = executableDir(); !dir.empty())
+        configs.push_back(dir / "SonyRawDev.path");
+    for (const auto& config : configs) {
+        std::ifstream file(config, std::ios::binary);
+        std::string line;
+        if (!std::getline(file, line))
+            continue;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        std::string_view utf8(line);
+        if (utf8.starts_with("\xEF\xBB\xBF"))
+            utf8.remove_prefix(3);
+        if (!utf8.empty())
+            return std::filesystem::path(std::string(utf8));
+    }
+    return installedSdk();
+}
+#endif
+
+// Sony RAW Development SDK 6 on Windows x64 and macOS (arm64, x86_64). The layout follows RawDevControl6
+// and RawDevBuffer as used by Dec18studios/fx5-xocn-tools (MIT). The SDK is supplied locally.
+// The SDK exports C++ member functions: each is called through its mangled name with the object as the
+// first argument, which both the MSVC x64 and the Itanium (macOS) ABIs pass like `this`.
 class Decoder {
 public:
     ~Decoder() {
         if (context_)
             destroy_(context_);
         if (dll_)
+#ifdef _WIN32
             FreeLibrary(dll_);
+#else
+            dlclose(dll_);
+#endif
     }
 
     bool open(const Clip& clip, const Bytes& firstFrame) {
         const auto path = configuredSdk();
         if (!path.is_absolute())
             return false;
+#ifdef _WIN32
         dll_ = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!dll_)
             return false;
@@ -241,6 +310,21 @@ public:
         const auto initialize = symbol<int(*)(void*, const void*)>("?initialize@SonyRawDev@sony_raw_dev@@UEAAHPEBURawDevControl6@2@@Z");
         develop_ = symbol<int(*)(void*, const void*, unsigned, PlaneBuffer*)>(
             "?develop@SonyRawDev@sony_raw_dev@@UEAAHPEBXIPEAURawDevBuffer@2@@Z");
+#else
+        // A hardened-runtime app needs com.apple.security.cs.disable-library-validation to load this library,
+        // which another developer signs.
+        dll_ = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!dll_)
+            return false;
+        const auto create = symbol<void*(*)()>("_ZN12sony_raw_dev10SonyRawDev6createEv");
+        destroy_ = symbol<void(*)(void*)>("_ZN12sony_raw_dev10SonyRawDev7destroyEPS0_");
+        const auto version = symbol<char*(*)(void*, char*, size_t)>("_ZNK12sony_raw_dev10SonyRawDev10getVersionEPcm");
+        const auto group = symbol<int(*)(void*, const void*, unsigned, unsigned*)>(
+            "_ZNK12sony_raw_dev10SonyRawDev17getBitstreamGroupEPKvjPNS_15BITSTREAM_GROUPE");
+        const auto initialize = symbol<int(*)(void*, const void*)>("_ZN12sony_raw_dev10SonyRawDev10initializeEPKNS_14RawDevControl6E");
+        develop_ = symbol<int(*)(void*, const void*, unsigned, PlaneBuffer*)>(
+            "_ZN12sony_raw_dev10SonyRawDev7developEPKvjPNS_12RawDevBufferE");
+#endif
         if (!create || !destroy_ || !version || !group || !initialize || !develop_)
             return false;
         context_ = create();
@@ -299,9 +383,17 @@ private:
         unsigned size[3];
     };
     template<typename T> T symbol(const char* name) const {
+#ifdef _WIN32
         return reinterpret_cast<T>(GetProcAddress(dll_, name));
+#else
+        return reinterpret_cast<T>(dlsym(dll_, name));
+#endif
     }
+#ifdef _WIN32
     HMODULE dll_ = nullptr;
+#else
+    void* dll_ = nullptr;
+#endif
     void* context_ = nullptr;
     void (*destroy_)(void*) = nullptr;
     int (*develop_)(void*, const void*, unsigned, PlaneBuffer*) = nullptr;
@@ -551,7 +643,8 @@ private:
 };
 }
 
-extern "C" uint64_t gyroflow_xocn_probe(const wchar_t* path) {
+// A UTF-16 path on Windows, UTF-8 elsewhere.
+XOCN_EXPORT uint64_t gyroflow_xocn_probe(const std::filesystem::path::value_type* path) {
     try {
         Clip clip;
         return clip.index(path, true) ? (uint64_t(clip.width) << 32) | clip.height : 0;
@@ -560,7 +653,7 @@ extern "C" uint64_t gyroflow_xocn_probe(const wchar_t* path) {
     }
 }
 
-extern "C" bool gyroflow_xocn_configured() {
+XOCN_EXPORT bool gyroflow_xocn_configured() {
     try {
         const auto path = configuredSdk();
         std::error_code error;

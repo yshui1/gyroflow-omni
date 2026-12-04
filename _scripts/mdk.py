@@ -13,9 +13,9 @@ through MDK_SDK and copies libmdk and the plugins next to Gyroflow from it.
 
 MDK_CRM_DIR builds the plugin from a local checkout instead of the pinned one.
 
-On Windows x64 the Sony X-OCN reader (src/external_sdk/xocn) is built against the
-same SDK and installed beside mdk-crm. qml-video-rs doesn't copy it, so the deploy
-recipe takes it from the SDK itself.
+On Windows x64 and macOS the Sony X-OCN reader (src/external_sdk/xocn) is built against
+the same SDK and installed beside mdk-crm. On Windows qml-video-rs doesn't copy it, so the
+deploy recipe takes it from the SDK itself; on macOS it is in mdk.framework, which ships whole.
 
 --sdk-from DIR installs a local SDK, which must already hold its matching ABI headers
 (include/abi/mdk), instead of today's nightly: for building a release against the SDK
@@ -451,23 +451,26 @@ def build_crm(target_os, ext_dir, sdk, rev):
     return os.path.join(dst, files[0])
 
 
-def build_xocn(ext_dir, sdk):
-    """The Sony X-OCN reader, Windows x64 only: built from src/external_sdk/xocn and installed in the SDK's bin."""
+def build_xocn(target_os, ext_dir, sdk):
+    """The Sony X-OCN reader, Windows x64 and macOS: built from src/external_sdk/xocn and installed beside mdk-crm."""
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "external_sdk", "xocn")
     build = os.path.join(ext_dir, "mdk-xocn-build")
     shutil.rmtree(build, ignore_errors=True)  # compilers or the SDK may have changed
-    env, cmake, args = cmake_toolchain("windows", ext_dir)
+    env, cmake, args = cmake_toolchain(target_os, ext_dir)
     args += ["-S", os.path.abspath(src), "-B", build, "-DCMAKE_BUILD_TYPE=RelWithDebInfo", f"-DMDK_SDK={sdk}"]
     subprocess.run([cmake, *args], check=True, env=env)
     subprocess.run([cmake, "--build", build, "--parallel"], check=True, env=env)
-    dst = os.path.join(sdk, "bin", "x64")
-    if not os.path.exists(os.path.join(build, "mdk-xocn.dll")):
-        raise RuntimeError("the build produced no mdk-xocn.dll")
-    for f in ("mdk-xocn.dll", "mdk-xocn.pdb"):
+    if target_os == "windows":
+        files, dst = ["mdk-xocn.dll", "mdk-xocn.pdb"], os.path.join(sdk, "bin", "x64")
+    else:
+        files, dst = ["libmdk-xocn.dylib"], os.path.join(sdk, "lib", "mdk.framework", "Versions", "A")
+    if not os.path.exists(os.path.join(build, files[0])):
+        raise RuntimeError(f"the build produced no {files[0]}")
+    for f in files:
         p = os.path.join(build, f)
         if os.path.exists(p):
             shutil.copy2(p, dst)
-    return os.path.join(dst, "mdk-xocn.dll")
+    return os.path.join(dst, files[0])
 
 
 def install_local_sdk(target_os, ext_dir, src):
@@ -514,7 +517,8 @@ def main():
 
     # The Canon SDK exists for Windows x64, Linux x64 and macOS (universal).
     supported = a.os == "macos" or a.arch == "x86_64"
-    xocn_supported = a.os == "windows" and a.arch == "x86_64"
+    # The Sony RAW SDK exists for Windows x64 and macOS (universal).
+    xocn_supported = (a.os == "windows" and a.arch == "x86_64") or a.os == "macos"
     if a.sdk_from:
         sdk, mismatch, kept = install_local_sdk(a.os, ext_dir, a.sdk_from), None, None
     else:
@@ -561,13 +565,13 @@ def main():
     if a.no_xocn:
         note = "not built (--no-xocn)"
     elif not xocn_supported:
-        note = f"not built: the Sony RAW SDK is Windows x64 only, not {a.os} {a.arch}"
+        note = f"not built: no Sony RAW SDK for {a.os} {a.arch}"
     elif mismatch:
         note = f"not built: the ABI headers and the SDK are from {MISMATCH_NOTE} ({mismatch})"
         log("WARNING: the X-OCN reader was not built; Gyroflow builds without X-OCN playback. Run again later.")
     else:
         try:
-            note = build_xocn(ext_dir, sdk)
+            note = build_xocn(a.os, ext_dir, sdk)
         except (RuntimeError, subprocess.CalledProcessError, OSError) as e:
             if strict():
                 raise SystemExit(f"[mdk] building the X-OCN reader failed: {e}")
