@@ -31,9 +31,11 @@ impl OpenCVFisheye {
 
         if theta_d.abs() > EPS {
             theta = 0.0;
+            // Where the root can be: up to the end of the lens's field when it's known (`KernelParams::field_limit`)
+            let (mut lo, mut hi) = (0.0f32, if params.field_limit > 0.0 { params.field_limit.min(3.1415927) } else { 3.1415927 });
 
             // compensate distortion iteratively
-            let mut i = 0; while i < 15 {
+            let mut i = 0; while i < 40 {
             // for _ in 0..10 {
                 let theta2 = theta*theta;
                 let theta4 = theta2*theta2;
@@ -44,15 +46,21 @@ impl OpenCVFisheye {
                 let k2_theta6 = params.k1.z * theta6;
                 let k3_theta8 = params.k1.w * theta8;
                 // new_theta = theta - theta_fix, theta_fix = f0(theta) / f0'(theta)
-                let mut theta_fix = (theta * (1.0 + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d)
-                                    /
-                                    (1.0 + 3.0 * k0_theta2 + 5.0 * k1_theta4 + 7.0 * k2_theta6 + 9.0 * k3_theta8);
-
-                theta_fix = theta_fix.max(-0.9).min(0.9);
-
-                theta = theta - theta_fix;
-                if theta_fix.abs() < EPS {
+                let residual = theta * (1.0 + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d;
+                let slope = 1.0 + 3.0 * k0_theta2 + 5.0 * k1_theta4 + 7.0 * k2_theta6 + 9.0 * k3_theta8;
+                let theta_fix = (residual / slope).max(-0.9).min(0.9);
+                // The root is on the curve's first rise: below an angle that overshoots, or that's on a fold already
+                if residual > 0.0 || !(slope > 0.0) { hi = hi.min(theta); } else { lo = lo.max(theta); }
+                let next = theta - theta_fix;
+                if slope > 0.0 && theta_fix.abs() < EPS {
+                    theta = next;
                     converged = true;
+                    break;
+                }
+                // Next to a fold the step leaves the bracket, for another root or none: halve it instead
+                theta = if slope > 0.0 && next > lo && next < hi { next } else { 0.5 * (lo + hi) };
+                if hi - lo < EPS {
+                    converged = residual.abs() < 1e-5;
                     break;
                 }
                 i += 1;

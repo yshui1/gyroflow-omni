@@ -17,7 +17,10 @@ float2 undistort_point(float2 pos, __global KernelParams *params) {
 
     if (fabs(theta_d) > 1e-6f) {
         theta = 0.0f;
-        for (int i = 0; i < 15; ++i) {
+        // Where the root can be: up to the end of the lens's field when it's known
+        float lo = 0.0f;
+        float hi = params->field_limit > 0.0f? fmin(params->field_limit, 3.14159265f) : 3.14159265f;
+        for (int i = 0; i < 40; ++i) {
             float theta2 = theta*theta;
             float theta4 = theta2*theta2;
             float theta6 = theta4*theta2;
@@ -27,13 +30,21 @@ float2 undistort_point(float2 pos, __global KernelParams *params) {
             float k2_theta6 = params->k[2] * theta6;
             float k3_theta8 = params->k[3] * theta8;
             // new_theta = theta - theta_fix, theta_fix = f0(theta) / f0'(theta)
-            float theta_fix = clamp((theta * (1.0f + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d)
-                                    /
-                                    (1.0f + 3.0f * k0_theta2 + 5.0f * k1_theta4 + 7.0f * k2_theta6 + 9.0f * k3_theta8), -0.9f, 0.9f);
-
-            theta -= theta_fix;
-            if (fabs(theta_fix) < 1e-6f) {
+            float residual = theta * (1.0f + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d;
+            float slope = 1.0f + 3.0f * k0_theta2 + 5.0f * k1_theta4 + 7.0f * k2_theta6 + 9.0f * k3_theta8;
+            float theta_fix = clamp(residual / slope, -0.9f, 0.9f);
+            // The root is on the curve's first rise: below an angle that overshoots, or that's on a fold already
+            if (residual > 0.0f || !(slope > 0.0f)) { hi = fmin(hi, theta); } else { lo = fmax(lo, theta); }
+            float next = theta - theta_fix;
+            if (slope > 0.0f && fabs(theta_fix) < 1e-6f) {
+                theta = next;
                 converged = true;
+                break;
+            }
+            // Next to a fold the step leaves the bracket, for another root or none: halve it instead
+            theta = slope > 0.0f && next > lo && next < hi? next : 0.5f * (lo + hi);
+            if (hi - lo < 1e-6f) {
+                converged = fabs(residual) < 1e-5f;
                 break;
             }
         }

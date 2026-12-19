@@ -27,7 +27,10 @@ vec2 undistort_point(vec2 pos) {
 
     if (abs(theta_d) > 1e-6) {
         theta = 0.0;
-        for (int i = 0; i < 15; ++i) {
+        // Where the root can be: up to the end of the lens's field when it's known
+        float lo = 0.0;
+        float hi = params.field_limit > 0.0? min(params.field_limit, 3.14159265) : 3.14159265;
+        for (int i = 0; i < 40; ++i) {
             float theta2  = theta*theta;
             float theta3  = theta2*theta;
             float theta4  = theta2*theta2;
@@ -50,13 +53,21 @@ vec2 undistort_point(vec2 pos) {
             float k9_theta9   = params.k3.y * theta9;
             float k10_theta10 = params.k3.z * theta10;
             float k11_theta11 = params.k3.w * theta11;
-            float theta_fix = clamp((theta * (k0 + k1_theta1 + k2_theta2 + k3_theta3 + k4_theta4 + k5_theta5 + k6_theta6 + k7_theta7 + k8_theta8 + k9_theta9 + k10_theta10 + k11_theta11) - theta_d)
-                                    /
-                                    (k0 + 2.0 * k1_theta1 + 3.0 * k2_theta2 + 4.0 * k3_theta3 + 5.0 * k4_theta4 + 6.0 * k5_theta5 + 7.0 * k6_theta6 + 8.0 * k7_theta7 + 9.0 * k8_theta8 + 10.0 * k9_theta9 + 11.0 * k10_theta10 + 12.0 * k11_theta11), -0.9, 0.9);
-
-            theta -= theta_fix;
-            if (abs(theta_fix) < 1e-6) {
+            float residual = theta * (k0 + k1_theta1 + k2_theta2 + k3_theta3 + k4_theta4 + k5_theta5 + k6_theta6 + k7_theta7 + k8_theta8 + k9_theta9 + k10_theta10 + k11_theta11) - theta_d;
+            float slope = k0 + 2.0 * k1_theta1 + 3.0 * k2_theta2 + 4.0 * k3_theta3 + 5.0 * k4_theta4 + 6.0 * k5_theta5 + 7.0 * k6_theta6 + 8.0 * k7_theta7 + 9.0 * k8_theta8 + 10.0 * k9_theta9 + 11.0 * k10_theta10 + 12.0 * k11_theta11;
+            float theta_fix = clamp(residual / slope, -0.9, 0.9);
+            // The root is on the curve's first rise: below an angle that overshoots, or that's on a fold already
+            if (residual > 0.0 || !(slope > 0.0)) { hi = min(hi, theta); } else { lo = max(lo, theta); }
+            float next = theta - theta_fix;
+            if (slope > 0.0 && abs(theta_fix) < 1e-6) {
+                theta = next;
                 converged = true;
+                break;
+            }
+            // Next to a fold the step leaves the bracket, for another root or none: halve it instead
+            theta = slope > 0.0 && next > lo && next < hi? next : 0.5 * (lo + hi);
+            if (hi - lo < 1e-6) {
+                converged = abs(residual) < 1e-5;
                 break;
             }
         }

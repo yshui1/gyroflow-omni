@@ -37,9 +37,11 @@ impl OpenCVFisheye {
 
         if theta_d.abs() > EPS {
             theta = 0.0;
+            // Where the root can be: up to the end of the lens's field when it's known (`KernelParams::field_limit`)
+            let (mut lo, mut hi) = (0.0f32, if params.field_limit > 0.0 { params.field_limit.min(std::f32::consts::PI) } else { std::f32::consts::PI });
 
             // compensate distortion iteratively
-            for _ in 0..15 {
+            for _ in 0..40 {
                 let theta2 = theta*theta;
                 let theta4 = theta2*theta2;
                 let theta6 = theta4*theta2;
@@ -49,15 +51,21 @@ impl OpenCVFisheye {
                 let k2_theta6 = params.k[2] * theta6;
                 let k3_theta8 = params.k[3] * theta8;
                 // new_theta = theta - theta_fix, theta_fix = f0(theta) / f0'(theta)
-                let mut theta_fix = (theta * (1.0 + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d)
-                                /
-                                (1.0 + 3.0 * k0_theta2 + 5.0 * k1_theta4 + 7.0 * k2_theta6 + 9.0 * k3_theta8);
-
-                theta_fix = theta_fix.max(-0.9).min(0.9);
-
-                theta = theta - theta_fix;
-                if theta_fix.abs() < EPS {
+                let residual = theta * (1.0 + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d;
+                let slope = 1.0 + 3.0 * k0_theta2 + 5.0 * k1_theta4 + 7.0 * k2_theta6 + 9.0 * k3_theta8;
+                let theta_fix = (residual / slope).max(-0.9).min(0.9);
+                // The root is on the curve's first rise: below an angle that overshoots, or that's on a fold already
+                if residual > 0.0 || !(slope > 0.0) { hi = hi.min(theta); } else { lo = lo.max(theta); }
+                let next = theta - theta_fix;
+                if slope > 0.0 && theta_fix.abs() < EPS {
+                    theta = next;
                     converged = true;
+                    break;
+                }
+                // Next to a fold the step leaves the bracket, for another root or none: halve it instead
+                theta = if slope > 0.0 && next > lo && next < hi { next } else { 0.5 * (lo + hi) };
+                if hi - lo < EPS {
+                    converged = residual.abs() < 1e-5;
                     break;
                 }
             }
@@ -138,4 +146,43 @@ impl OpenCVFisheye {
 
     pub fn opencl_functions(&self) -> &'static str { include_str!("opencv_fisheye.cl") }
     pub fn wgsl_functions(&self)   -> &'static str { include_str!("opencv_fisheye.wgsl") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(k: [f32; 4], field_limit: f32) -> KernelParams {
+        let mut p = KernelParams { field_limit, ..Default::default() };
+        p.k[..4].copy_from_slice(&k);
+        p
+    }
+    fn radius(theta: f32, p: &KernelParams) -> f32 { OpenCVFisheye::default().distort_point(theta.sin(), 0.0, theta.cos(), p).0 }
+
+    /// Every point of the curve's first rise comes back to its angle, also right before a fold, where a Newton step from the
+    /// axis lands past it. The first is a 17-40 mm zoom profile at 17.7 mm: its corners (47 degrees) came back as 55.5, past
+    /// the fold at 51.9, or not at all, and were cut off the picture
+    #[test]
+    fn finds_the_angle_up_to_the_fold() {
+        let lens = OpenCVFisheye::default();
+        for k in [[0.3356, -0.3430, 2.1054, -2.1650], [0.3404, -0.4481, 2.5454, -2.6921], [0.0, 0.0, 0.0, -0.05], [-0.2, 0.0, 0.0, 0.0],
+                  [0.1524, -0.0172, 0.0153, -0.0073], [0.3, 0.1, 0.05, 0.0], [-0.02, 0.005, -0.002, 0.0003]] {
+            let k64 = k.map(|x: f32| x as f64);
+            let fold = (1..=3141).map(|i| i as f64 * 1e-3).find(|t| lens.distortion_derivative(*t, &k64).unwrap() <= 0.0).unwrap_or(3.1) as f32;
+            for limit in [0.0, fold] {
+                let p = with(k, limit);
+                for i in 1..200 {
+                    let theta = fold * 0.99 * i as f32 / 200.0;
+                    let r = radius(theta, &p);
+                    if r >= std::f32::consts::PI { break; }
+                    let got = lens.undistort_point((r * 0.6, r * -0.8), &p).unwrap_or_else(|| panic!("{k:?}, limit {limit}: nothing at {theta}"));
+                    assert!((got.0.hypot(got.1) - theta).abs() < 2e-4 && got.0 > 0.0 && got.1 < 0.0, "{k:?}, limit {limit}: {got:?} at {theta}");
+                }
+                // Past the top of the curve there's no angle that lands there
+                if fold < 3.0 && radius(fold, &p) * 1.02 < std::f32::consts::PI {
+                    assert_eq!(lens.undistort_point((radius(fold, &p) * 1.02, 0.0), &p), None, "{k:?}, limit {limit}");
+                }
+            }
+        }
+    }
 }

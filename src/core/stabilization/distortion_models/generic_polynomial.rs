@@ -38,9 +38,11 @@ impl GenericPolynomial {
 
         if theta_d.abs() > EPS {
             theta = 0.0;
+            // Where the root can be: up to the end of the lens's field when it's known (`KernelParams::field_limit`)
+            let (mut lo, mut hi) = (0.0f32, if params.field_limit > 0.0 { params.field_limit.min(std::f32::consts::PI) } else { std::f32::consts::PI });
 
             // Newton iteration on r_normalized(θ) - theta_d = 0
-            for _ in 0..15 {
+            for _ in 0..40 {
                 let theta2  = theta*theta;
                 let theta3  = theta2*theta;
                 let theta4  = theta2*theta2;
@@ -63,15 +65,21 @@ impl GenericPolynomial {
                 let k9_theta9   = params.k[9]  * theta9;
                 let k10_theta10 = params.k[10] * theta10;
                 let k11_theta11 = params.k[11] * theta11;
-                let mut theta_fix = (theta * (k0 + k1_theta1 + k2_theta2 + k3_theta3 + k4_theta4 + k5_theta5 + k6_theta6 + k7_theta7 + k8_theta8 + k9_theta9 + k10_theta10 + k11_theta11) - theta_d)
-                                /
-                                (k0 + 2.0 * k1_theta1 + 3.0 * k2_theta2 + 4.0 * k3_theta3 + 5.0 * k4_theta4 + 6.0 * k5_theta5 + 7.0 * k6_theta6 + 8.0 * k7_theta7 + 9.0 * k8_theta8 + 10.0 * k9_theta9 + 11.0 * k10_theta10 + 12.0 * k11_theta11);
-
-                theta_fix = theta_fix.max(-0.9).min(0.9);
-
-                theta = theta - theta_fix;
-                if theta_fix.abs() < EPS {
+                let residual = theta * (k0 + k1_theta1 + k2_theta2 + k3_theta3 + k4_theta4 + k5_theta5 + k6_theta6 + k7_theta7 + k8_theta8 + k9_theta9 + k10_theta10 + k11_theta11) - theta_d;
+                let slope = k0 + 2.0 * k1_theta1 + 3.0 * k2_theta2 + 4.0 * k3_theta3 + 5.0 * k4_theta4 + 6.0 * k5_theta5 + 7.0 * k6_theta6 + 8.0 * k7_theta7 + 9.0 * k8_theta8 + 10.0 * k9_theta9 + 11.0 * k10_theta10 + 12.0 * k11_theta11;
+                let theta_fix = (residual / slope).max(-0.9).min(0.9);
+                // The root is on the curve's first rise: below an angle that overshoots, or that's on a fold already
+                if residual > 0.0 || !(slope > 0.0) { hi = hi.min(theta); } else { lo = lo.max(theta); }
+                let next = theta - theta_fix;
+                if slope > 0.0 && theta_fix.abs() < EPS {
+                    theta = next;
                     converged = true;
+                    break;
+                }
+                // Next to a fold the step leaves the bracket, for another root or none: halve it instead
+                theta = if slope > 0.0 && next > lo && next < hi { next } else { 0.5 * (lo + hi) };
+                if hi - lo < EPS {
+                    converged = residual.abs() < 1e-5;
                     break;
                 }
             }
@@ -169,4 +177,25 @@ impl GenericPolynomial {
 
     pub fn opencl_functions(&self) -> &'static str { include_str!("generic_polynomial.cl") }
     pub fn wgsl_functions(&self)   -> &'static str { include_str!("generic_polynomial.wgsl") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As `opencv_fisheye`'s: the same curve, in this model's terms
+    #[test]
+    fn finds_the_angle_up_to_the_fold() {
+        let lens = GenericPolynomial::default();
+        for limit in [0.0, 0.9058] {
+            let mut p = KernelParams { field_limit: limit, ..Default::default() };
+            for (i, v) in [(0, 1.0), (2, 0.3356), (4, -0.3430), (6, 2.1054), (8, -2.1650)] { p.k[i] = v; }
+            for i in 1..200 {
+                let theta = 0.895 * i as f32 / 200.0;
+                let r = lens.distort_point(theta.sin(), 0.0, theta.cos(), &p).0;
+                let got = lens.undistort_point((r, 0.0), &p).unwrap_or_else(|| panic!("limit {limit}: nothing at {theta}"));
+                assert!((got.0 - theta).abs() < 2e-4, "limit {limit}: {got:?} at {theta}");
+            }
+        }
+    }
 }
