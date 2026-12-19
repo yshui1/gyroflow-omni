@@ -894,7 +894,6 @@ impl Controller {
         let url = util::qurl_to_encoded(url);
         let stab = self.stabilizer.clone();
         let filename = filesystem::get_filename(&url);
-        let is_xocn = self.source_video_size.is_some();
         // The frame number an image sequence (`A001_%06d.dng`) starts with
         let image_sequence_start = self.image_sequence_start.max(0) as usize;
         let mut load_options = gyroflow_core::gyro_source::FileLoadOptions::default();
@@ -1007,6 +1006,7 @@ impl Controller {
 
                     stab.recompute_smoothness();
 
+                    let (video_size, video_fps) = { let params = stab.params.read(); (params.size, params.fps) };
                     let gyro = stab.gyro.read();
                     let file_metadata = gyro.file_metadata.read();
                     let detected = file_metadata.detected_source.as_ref().map(String::clone).unwrap_or_default();
@@ -1027,8 +1027,7 @@ impl Controller {
                         file_metadata.lens_params.values().any(|x| x.iris_fstop.is_some() || x.iris_tstop.is_some())
                     ));
                     additional_obj.insert("sample_rate".to_owned(),       serde_json::to_value(gyroflow_core::gyro_source::GyroSource::get_sample_rate(&*file_metadata)).unwrap());
-                    let has_builtin_profile = file_metadata.lens_profile.as_ref().map(|y| y.is_object()).unwrap_or_default();
-                    let recorded_zoom_range = file_metadata.recorded_zoom_range();
+                    let recorded_lens = core::lens_profile_database::RecordedLens::new(&file_metadata, video_size, video_fps);
                     let md_data = file_metadata.additional_data.clone();
                     // The rate the motion data was captured at, where the video presents its frames at another one, as the
                     // load decided it (`StabilizationManager::capture_frame_rate`)
@@ -1040,16 +1039,10 @@ impl Controller {
 
                     let camera_id = stab.camera_id.read();
 
-                    if is_main_video && (!has_builtin_profile || is_xocn) && let Some(camera) = camera_id.clone() {
+                    if is_main_video && let Some(camera) = camera_id.clone() {
                         let mut db = stab.lens_profile_db.write();
                         db.on_loaded(move |db| {
-                            // X-OCN has uncorrected pixels. Prefer a measured local zoom profile over Sony's metadata geometry.
-                            let profile = if has_builtin_profile {
-                                db.autoload_zoom_id(&camera, recorded_zoom_range)
-                            } else {
-                                db.autoload_id(&camera, recorded_zoom_range)
-                            };
-                            if let Some(id) = profile {
+                            if let Some(id) = db.autoload_for(&camera, &recorded_lens) {
                                 load_lens(id);
                             }
                         });

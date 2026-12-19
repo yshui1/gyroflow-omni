@@ -3054,10 +3054,10 @@ impl StabilizationManager {
             *self.camera_id.write() = None;
             let _ = self.load_gyro_data(stream, filesize, url, true, &Default::default(), |_|(), Arc::new(AtomicBool::new(false)));
 
-            let (has_builtin_profile, recorded_zoom_range) = {
+            let recorded_lens = {
                 let gyro = self.gyro.read();
                 let file_metadata = gyro.file_metadata.read();
-                (file_metadata.lens_profile.as_ref().is_some_and(|y| y.is_object()), file_metadata.recorded_zoom_range())
+                lens_profile_database::RecordedLens::new(&file_metadata, video_size, metadata.fps)
             };
 
             let camera = self.camera_id.read().clone();
@@ -3068,12 +3068,7 @@ impl StabilizationManager {
                 }
                 // Not held over `load_lens_profile`, which reads the database again: a second read of a parking_lot lock
                 // this thread holds deadlocks as soon as a writer queues up in between.
-                // A clip's built-in profile (Sony's lens metadata) is kept, except over an anamorphic profile of this exact
-                // camera, lens and mode: the metadata knows nothing of the squeeze
-                let id_str = {
-                    let db = self.lens_profile_db.read();
-                    if has_builtin_profile { db.autoload_anamorphic_id(&camera) } else { db.autoload_id(&camera, recorded_zoom_range) }
-                };
+                let id_str = self.lens_profile_db.read().autoload_for(&camera, &recorded_lens);
                 if let Some(id_str) = id_str {
                     match self.load_lens_profile(&id_str) {
                         Ok(_) => {

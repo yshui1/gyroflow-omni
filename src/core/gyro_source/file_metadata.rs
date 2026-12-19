@@ -264,6 +264,13 @@ impl FileMetadata {
     pub fn lens_focal_length_varies(&self) -> bool {
         *self.lens_variation.focal_length_mm.get_or_init(|| Self::varies(&mut self.lens_params.values().filter_map(|x| x.focal_length.map(|f| f as f64))))
     }
+    /// Whether the camera's own lens data is a lens to stabilize with. A focal length alone isn't, which Sony's lens
+    /// metadata without a distortion curve is made a profile "Not calibrated" of: a calibration of the lens is better
+    pub fn has_builtin_lens(&self) -> bool {
+        let Some(profile) = self.lens_profile.as_ref().filter(|x| x.is_object()) else { return false; };
+        profile.get("calibrated_by").and_then(|x| x.as_str()) != Some("Not calibrated")
+            || self.lens_params.values().any(|x| !x.distortion_coefficients.is_empty())
+    }
     pub fn recorded_zoom_range(&self) -> Option<(f64, f64)> {
         let range = self.lens_positions.values().filter(|f| f.is_finite() && **f > 0.0)
             .fold((f64::INFINITY, 0.0_f64), |(min, max), &f| (min.min(f), max.max(f)));
