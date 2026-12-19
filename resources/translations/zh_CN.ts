@@ -1961,6 +1961,76 @@ Do you want to submit your profile?</source>
       <source>GMFlow uses an AI model to follow both weak detail and fast motion, but is much slower. Its model (about 30 MB) is downloaded the first time it's used.</source>
       <translation>GMFlow 使用 AI 模型跟踪低细节区域和快速运动，但速度明显较慢。首次使用时会下载模型（约 30 MB）。</translation>
     </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Translation stabilization</source>
+      <translation>位移稳定</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Reduce the shake of the camera&apos;s position (footsteps, sway, forward and back bobbing), which motion data can&apos;t show. Measured from the video. Only the trim range is analyzed.</source>
+      <translation>减少相机位置的抖动（脚步、摇晃、前后起伏），这些抖动无法从运动数据中得知，而是从视频画面测量。仅分析修剪范围。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Needs a video with motion data.</source>
+      <translation>需要带有运动数据的视频。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Click Analyze to measure the camera&apos;s movement.</source>
+      <translation>点击“分析”以测量相机的移动。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Measured in %1 of %2 steps, shift up to %3% of the frame height</source>
+      <translation>已测量 %1 / %2 步，最大位移为画面高度的 %3%</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Automatic</source>
+      <translation>自动</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Let the analysis choose the distance held steady and how smooth the movement gets.</source>
+      <translation>由分析决定保持稳定的距离以及移动的平滑程度。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Distance held steady</source>
+      <translation>保持稳定的距离</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>The picture can only be held steady at one distance, things nearer or farther keep some movement. 100% is the distant scenery, higher values are nearer.</source>
+      <translation>画面只能在一个距离上保持稳定，更近或更远的物体仍会有一些移动。100% 为远处景物，数值越大距离越近。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Smoothness</source>
+      <translation>平滑度</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Low values only remove quick shakes, high values also slow sway. How far the picture may be shifted is limited either way.</source>
+      <translation>较低的值只消除快速抖动，较高的值还会消除缓慢的摇晃。无论哪种情况，画面的最大位移都有限制。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>s</source>
+      <translation>秒</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Forward and backward too</source>
+      <translation>同时稳定前后移动</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Compensate the movement along the lens axis by scaling the picture slightly, where the video clearly shows it.</source>
+      <translation>在视频能清楚显示的地方，通过轻微缩放画面来补偿沿镜头轴向的移动。</translation>
+    </message>
   </context>
   <context>
     <name>NlePlugins</name>

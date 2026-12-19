@@ -1862,6 +1862,76 @@ Do you want to submit your profile?</source>
       <source>Export project file (including processed gyro data)</source>
       <translation>匯出專案檔案 (包含處理過的陀螺儀數據)</translation>
     </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Translation stabilization</source>
+      <translation>位移穩定</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Reduce the shake of the camera&apos;s position (footsteps, sway, forward and back bobbing), which motion data can&apos;t show. Measured from the video. Only the trim range is analyzed.</source>
+      <translation>減少相機位置的抖動（腳步、搖晃、前後起伏），這些抖動無法從運動資料中得知，而是從影片畫面測量。僅分析修剪範圍。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Needs a video with motion data.</source>
+      <translation>需要帶有運動資料的影片。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Click Analyze to measure the camera&apos;s movement.</source>
+      <translation>點擊「分析」以測量相機的移動。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Measured in %1 of %2 steps, shift up to %3% of the frame height</source>
+      <translation>已測量 %1 / %2 步，最大位移為畫面高度的 %3%</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Automatic</source>
+      <translation>自動</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Let the analysis choose the distance held steady and how smooth the movement gets.</source>
+      <translation>由分析決定保持穩定的距離以及移動的平滑程度。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Distance held steady</source>
+      <translation>保持穩定的距離</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>The picture can only be held steady at one distance, things nearer or farther keep some movement. 100% is the distant scenery, higher values are nearer.</source>
+      <translation>畫面只能在一個距離上保持穩定，更近或更遠的物體仍會有一些移動。100% 為遠處景物，數值越大距離越近。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Smoothness</source>
+      <translation>平滑度</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Low values only remove quick shakes, high values also slow sway. How far the picture may be shifted is limited either way.</source>
+      <translation>較低的值只消除快速抖動，較高的值還會消除緩慢的搖晃。無論哪種情況，畫面的最大位移都有限制。</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>s</source>
+      <translation>秒</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Forward and backward too</source>
+      <translation>同時穩定前後移動</translation>
+    </message>
+    <message>
+      <location filename="../../src/ui/menu/MotionData.qml"/>
+      <source>Compensate the movement along the lens axis by scaling the picture slightly, where the video clearly shows it.</source>
+      <translation>在影片能清楚顯示的地方，透過輕微縮放畫面來補償沿鏡頭軸向的移動。</translation>
+    </message>
   </context>
   <context>
     <name>NlePlugins</name>
