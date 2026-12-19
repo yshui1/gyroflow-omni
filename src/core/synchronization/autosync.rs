@@ -199,6 +199,7 @@ impl AutosyncProcess {
         comp_params.keyframes.clear();
         // Make sure we apply full correction for autosync
         comp_params.lens_correction_amount = 1.0;
+        comp_params.apply_optical_translation = false;
 
         let mut lens_delay_meta_ln = Vec::new();
         if mode == "estimate_lens_delay" {

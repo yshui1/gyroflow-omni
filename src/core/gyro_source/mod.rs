@@ -10,9 +10,11 @@ mod per_frame;
 mod segments;
 pub mod splines;
 pub mod optical_correction;
+pub mod optical_translation;
 pub use file_metadata::*;
 pub use segments::*;
 pub use optical_correction::{ OpticalCorrection, OpticalCorrectionSettings, TrackingMethod };
+pub use optical_translation::{ OpticalTranslation, OpticalTranslationSettings, TranslationSample, TranslationStabilization };
 pub use imu_transforms::*;
 pub use sony::{ interpolate_mesh, MESH_REFINE_SKIP_PX, MESH_REFINE_THRESHOLD_PX };
 
@@ -107,6 +109,10 @@ pub struct GyroSource {
     /// orientations: a long clip's is megabytes
     #[serde(default)]
     pub optical_correction: Option<Arc<OpticalCorrection>>,
+    /// The shake of the camera's position, measured from the video (`optical_translation`), with the compensation planned
+    /// for `smoothed_quaternions`
+    #[serde(default)]
+    pub optical_translation: Option<Arc<OpticalTranslation>>,
     /// Whether the last `integrate` applied it: an enabled one that doesn't match the quaternions is stale
     #[serde(skip)]
     pub optical_correction_applied: bool,
@@ -336,6 +342,7 @@ impl GyroSource {
             file_url: self.file_url.clone(),
             all_metadata: self.all_metadata,
             optical_correction: self.optical_correction.clone(),
+            optical_translation: None, // planned for the smoothed orientations, which this is without
             optical_correction_applied: self.optical_correction_applied,
             optical_uncorrected_checksum: self.optical_uncorrected_checksum,
             optical_context: self.optical_context,
@@ -1038,6 +1045,7 @@ impl GyroSource {
         self.imu_transforms.imu_mf = 0;
         self.file_metadata = Default::default();
         self.optical_correction = None;
+        self.optical_translation = None;
         // What the last `integrate` made of the orientations cleared above: a file whose orientations are loaded as they
         // are (`load_from_telemetry` without IMU readings) isn't integrated, and would keep them
         self.optical_correction_applied = false;
@@ -1256,6 +1264,41 @@ impl GyroSource {
             *sq.1 = sq.1.inverse() * q.1;
         }
         (smoothed_quaternions, max_angles)
+    }
+
+    /// The translation compensation planned for `smoothed`, the orientations `recompute_smoothness` gave for this motion
+    /// data. It applies when it was measured against these very orientations (with the optical correction, when there's
+    /// one), in this context, and the rotation is the motion data's: one taken from the video has its own idea of what was
+    /// a movement. `Err` when cancelled
+    pub fn planned_translation(&self, smoothed: &TimeQuat, cancelled: &dyn Fn() -> bool) -> Result<Option<Arc<OpticalTranslation>>, ()> {
+        let Some(current) = &self.optical_translation else { return Ok(None) };
+        let mut t = OpticalTranslation::clone(current);
+        t.applies = !self.motion_from_video && t.measured_on(optical_correction::checksum(&self.quaternions), self.optical_context);
+        if t.enabled && !t.applies {
+            log::warn!("The translation was measured on other motion data, sync, lens or frame timing, not applying it");
+        }
+        if t.enabled && t.applies {
+            let path: Vec<_> = t.samples.iter().map(|s| {
+                let (lookup, time) = (self.lookup_for_frame(s.frame as usize), s.timestamp_us as f64 / 1000.0);
+                // `smoothed` has the smoothed camera's inverse times the camera's, see `recompute_smoothness`
+                let source_to_output = self.quat_at_timestamp(smoothed, time, &lookup);
+                optical_translation::PathPoint { output: self.org_quat_at(time, &lookup) * source_to_output.inverse(), source_to_output }
+            }).collect();
+            if !t.plan(&path, cancelled) { return Err(()); }
+        }
+        Ok(Some(Arc::new(t)))
+    }
+    /// Takes in what `source`, a copy of this, was smoothed to, with the translation planned for it. `None` when the
+    /// orientations or the translation were replaced meanwhile; otherwise what it replaced, to free with the lock released
+    pub fn take_smoothed(&mut self, source: &Self, quats: TimeQuat, max_angles: (f64, f64, f64), translation: Option<Arc<OpticalTranslation>>) -> Option<(Arc<TimeQuat>, Option<Arc<OpticalTranslation>>)> {
+        let same = Arc::ptr_eq(&self.quaternions, &source.quaternions) && match (&self.optical_translation, &source.optical_translation) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        same.then(|| {
+            self.max_angles = max_angles;
+            (std::mem::replace(&mut self.smoothed_quaternions, Arc::new(quats)), std::mem::replace(&mut self.optical_translation, translation))
+        })
     }
 
     /// The smoothed orientations of `quats`, the camera's orientations of a clip (or of a segment of one), lasting
@@ -1761,6 +1804,8 @@ impl GyroSource {
         // Switched on or off by the context alone (`refresh_optical_correction`), the correction is the same one, and
         // where it isn't measured (the ends of the clip, which the rest of this looks at) the quaternions are too
         hasher.write_u8(self.optical_correction_applied as u8);
+        // The context says whether it applies (`planned_translation`)
+        if let Some(t) = &self.optical_translation { t.hash_into(&mut hasher); hasher.write_u64(self.optical_context); }
         for (ts, v) in &self.offsets {
             hasher.write_i64(*ts);
             hasher.write_u64(v.to_bits());

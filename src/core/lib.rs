@@ -204,6 +204,10 @@ pub struct StabilizationManager {
     pub optical_generation: Arc<AtomicU64>,
     /// How the next analysis follows the points: the user's choice, kept from one file to the next
     pub optical_tracking: Arc<RwLock<gyro_source::TrackingMethod>>,
+    /// Translation stabilization as it's set, whether or not there's a measurement to apply it with
+    pub optical_translation_settings: Arc<RwLock<gyro_source::TranslationStabilization>>,
+    /// Whether the correction of the next analysis is switched on: not when it's run for the translation alone
+    pub optical_correction_wanted: Arc<AtomicBool>,
     /// Tracks the user took out of what "Analyze image optically" measured, by where they start: out of the analysis
     /// kept, and of every analysis after it that tracks them again (see `TrackStart`). Per file, kept in the project
     pub optical_removed_tracks: Arc<RwLock<BTreeSet<synchronization::optical_motion::TrackStart>>>,
@@ -252,6 +256,8 @@ impl Default for StabilizationManager {
             optical_settings: Arc::new(RwLock::new(Default::default())),
             optical_generation: Arc::new(AtomicU64::new(0)),
             optical_tracking: Arc::new(RwLock::new(Default::default())),
+            optical_translation_settings: Arc::new(RwLock::new(Default::default())),
+            optical_correction_wanted: Arc::new(AtomicBool::new(true)),
             optical_removed_tracks: Arc::new(RwLock::new(Default::default())),
             optical_overlay: Arc::new(parking_lot::Mutex::new(Default::default())),
         }
@@ -775,13 +781,10 @@ impl StabilizationManager {
             // Shares the orientations and the metadata (`Arc`s)
             let source = self.gyro.read().clone();
             let (quats, max_angles) = source.recompute_smoothness(smoothing.as_ref(), horizon_lock.clone(), params);
-            let mut gyro = self.gyro.write();
-            if !Arc::ptr_eq(&gyro.quaternions, &source.quaternions) { continue; }
-            gyro.max_angles = max_angles;
+            let Ok(translation) = source.planned_translation(&quats, &|| false) else { return };
             // The smoothing it replaces is freed with the lock released
-            let _replaced = std::mem::replace(&mut gyro.smoothed_quaternions, Arc::new(quats));
-            drop(gyro);
-            return;
+            let replaced = self.gyro.write().take_smoothed(&source, quats, max_angles, translation);
+            if replaced.is_some() { return; }
         }
     }
 
@@ -853,18 +856,16 @@ impl StabilizationManager {
                 let (quats, max_angles) = source.recompute_smoothness(smoothing.as_mut(), horizon_lock, &mut params);
 
                 if current_compute_id.load(SeqCst) != compute_id { return cb((compute_id, true)); }
+                let Ok(translation) = source.planned_translation(&quats, &|| current_compute_id.load(SeqCst) != compute_id) else { return cb((compute_id, true)) };
 
                 // Only onto the motion data it smoothed: whatever changed it meanwhile asks for a recompute of its own. The
                 // smoothing it replaces is freed with the lock released
                 let replaced = {
                     let mut lib_gyro = gyro.write();
-                    let same = gyro_checksum == lib_gyro.get_checksum() && Arc::ptr_eq(&lib_gyro.quaternions, &source.quaternions);
-                    same.then(|| {
-                        lib_gyro.max_angles = max_angles;
+                    let same = gyro_checksum == lib_gyro.get_checksum();
+                    same.then(|| lib_gyro.take_smoothed(&source, quats, max_angles, translation)).flatten().inspect(|_| {
                         lib_gyro.smoothing_status = smoothing.get_status_json();
-                        let replaced = std::mem::replace(&mut lib_gyro.smoothed_quaternions, Arc::new(quats));
                         gyro_checksum = lib_gyro.get_checksum();
-                        replaced
                     })
                 };
                 if replaced.is_none() { return cb((compute_id, true)); }
@@ -927,14 +928,12 @@ impl StabilizationManager {
                         let (quats, max_angles) = source.recompute_smoothness(smoothing.as_mut(), horizon_lock, &mut params);
 
                         if current_compute_id.load(SeqCst) != compute_id { return cb((compute_id, true)); }
+                        let Ok(translation) = source.planned_translation(&quats, &|| current_compute_id.load(SeqCst) != compute_id) else { return cb((compute_id, true)) };
 
                         let replaced = {
                             let mut lib_gyro = gyro.write();
-                            Arc::ptr_eq(&lib_gyro.quaternions, &source.quaternions).then(|| {
-                                lib_gyro.max_angles = max_angles;
-                                lib_gyro.smoothing_status = smoothing.get_status_json();
-                                std::mem::replace(&mut lib_gyro.smoothed_quaternions, Arc::new(quats))
-                            })
+                            lib_gyro.take_smoothed(&source, quats, max_angles, translation)
+                                .inspect(|_| lib_gyro.smoothing_status = smoothing.get_status_json())
                         };
                         if replaced.is_none() { return cb((compute_id, true)); }
                         drop(replaced);
@@ -1451,6 +1450,7 @@ impl StabilizationManager {
     }
     pub fn clear_optical_correction(&self) {
         self.invalidate_optical_measurements();
+        self.gyro.write().optical_translation = None;
         self.set_optical_correction(None);
     }
     /// Drops the kept measurements and moves `optical_generation` on: an analysis still running stops, and a refit
@@ -1465,11 +1465,30 @@ impl StabilizationManager {
         use synchronization::optical_motion::{ context_checksum, measurement_params };
         context_checksum(&measurement_params(self))
     }
+    /// Runs `change`, which states the same lens another way (the plugins work in an anamorphic clip's recorded pixels, with
+    /// its stretch at 1), so every pixel keeps its ray but for rounding. What was measured from the video in this context
+    /// goes on applying, where the rounding alone would make it out of date
+    pub fn restate_lens(&self, change: impl FnOnce(&Self)) {
+        let measured = { let gyro = self.gyro.read(); gyro.optical_correction.is_some() || gyro.optical_translation.is_some() };
+        if !measured { return change(self); }
+        let before = self.optical_context();
+        change(self);
+        let after = self.optical_context();
+        if before == after { return; }
+        let mut gyro = self.gyro.write();
+        if let Some(c) = gyro.optical_correction.as_mut().filter(|c| c.context_checksum == before) { Arc::make_mut(c).context_checksum = after; }
+        if let Some(t) = gyro.optical_translation.as_mut().filter(|t| t.context_checksum == before) { Arc::make_mut(t).context_checksum = after; }
+        drop(gyro);
+        self.invalidate_smoothing();
+    }
     /// Brings the correction up to date with its context: a sync, a lens profile or a frame timing other than the ones
     /// it was measured with switches it off (and back on, when they come back), without `integrate` hearing of it. The
     /// recomputes call this; true when it switched
     pub fn refresh_optical_correction(&self) -> bool {
-        if self.gyro.read().optical_correction.is_none() { return false; }
+        {
+            let gyro = self.gyro.read();
+            if gyro.optical_correction.is_none() && gyro.optical_translation.is_none() { return false; }
+        }
         let context = self.optical_context();
         // Every recompute asks, on the UI thread: a write would wait for any smoothing still reading the motion data
         {
@@ -1524,7 +1543,8 @@ impl StabilizationManager {
         loop {
             // A copy: the strength slider would wait for the fit on the settings lock
             let settings = *self.optical_settings.read();
-            let correction = self.fit_optical_correction(&m, &settings)?;
+            let mut correction = self.fit_optical_correction(&m, &settings)?;
+            correction.enabled = self.optical_correction_wanted.load(SeqCst);
             let mut kept = self.optical_measurements.write();
             if self.optical_generation.load(SeqCst) != m.generation { return Err("Cancelled".into()); }
             // Moved during the fit: the refit that asked for found no measurements to refit yet, so it's up to this one
@@ -1533,10 +1553,127 @@ impl StabilizationManager {
             let mut gyro = self.gyro.write();
             gyro.optical_context = context;
             gyro.optical_correction = Some(Arc::new(correction));
+            gyro.optical_translation = None;
             break;
         }
         self.recompute_gyro();
+        if self.optical_translation_unmeasured() { self.measure_optical_translation()?; }
         Ok(())
+    }
+
+    /// Installs a translation measurement (or none) in the context as it is now
+    pub fn set_optical_translation(&self, translation: Option<gyro_source::OpticalTranslation>) {
+        let context = translation.is_some().then(|| self.optical_context());
+        {
+            let mut gyro = self.gyro.write();
+            if let Some(context) = context { gyro.optical_context = context; }
+            gyro.optical_translation = translation.map(Arc::new);
+        }
+        self.invalidate_smoothing();
+    }
+    /// Translation stabilization on or off. On, what an analysis still kept says is measured by
+    /// `measure_optical_translation`, when `optical_translation_unmeasured`
+    pub fn set_optical_translation_enabled(&self, enabled: bool) {
+        self.update_optical_translation(|t| t.enabled = enabled);
+    }
+    pub fn set_optical_translation_settings(&self, settings: gyro_source::OpticalTranslationSettings) {
+        self.update_optical_translation(|t| t.settings = gyro_source::OpticalTranslationSettings {
+            reference: settings.reference.clamp(0.0, 2.0),
+            smoothness_s: settings.smoothness_s.clamp(0.1, 10.0),
+            ..settings
+        });
+    }
+    fn update_optical_translation(&self, update: impl FnOnce(&mut gyro_source::TranslationStabilization)) {
+        let wanted = { let mut t = self.optical_translation_settings.write(); update(&mut t); *t };
+        let mut gyro = self.gyro.write();
+        let Some(t) = gyro.optical_translation.as_mut().filter(|t| t.enabled != wanted.enabled || t.settings != wanted.settings) else { return };
+        let t = Arc::make_mut(t);
+        (t.enabled, t.settings) = (wanted.enabled, wanted.settings);
+        drop(gyro);
+        self.invalidate_smoothing();
+    }
+    /// Whether the translation is wanted, and the kept analysis can say what there isn't a measurement of: none yet, or one
+    /// against other orientations (the correction was refitted or switched, which moves them). It's the motion data's
+    /// rotation it's measured against, so a file without any has none
+    pub fn optical_translation_unmeasured(&self) -> bool {
+        if !self.optical_translation_settings.read().enabled || self.valid_optical_measurements().is_none() { return false; }
+        let gyro = self.gyro.read();
+        gyro.has_motion() && !gyro.ignores_file_motion()
+            && !gyro.optical_translation.as_ref().is_some_and(|t| t.measured_on(gyro_source::optical_correction::checksum(&gyro.quaternions), gyro.optical_context))
+    }
+    /// Measures the translation from the tracks of the kept analysis, against the orientations as they are now: a second or
+    /// so per minute of video, so not on the UI thread. False when overtaken by anything that changes what it measures
+    pub fn measure_optical_translation(&self) -> Result<bool, String> {
+        let Some(m) = self.valid_optical_measurements() else { return Ok(false) };
+        let (source, quaternions) = { let gyro = self.gyro.read(); (gyro.clone_for_lookups(true), gyro.quaternions.clone()) };
+        let overtaken = || {
+            !self.optical_translation_settings.read().enabled
+                || !self.optical_measurements.read().as_ref().is_some_and(|k| Arc::ptr_eq(k, &m))
+                || !Arc::ptr_eq(&self.gyro.read().quaternions, &quaternions)
+        };
+        let began = std::time::Instant::now();
+        let (quats_checksum, context_checksum) = (gyro_source::optical_correction::checksum(&quaternions), source.optical_context);
+        let measured = match synchronization::optical_motion::translation::measure(&m, source, overtaken) {
+            Ok(x) => x,
+            Err(e) if e == "Cancelled" => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        ::log::info!("Translation: {} of {} frame pairs measured in {:.1} s", measured.measured_pairs, measured.pairs, began.elapsed().as_secs_f64());
+        let wanted = *self.optical_translation_settings.read();
+        {
+            let mut gyro = self.gyro.write();
+            if !Arc::ptr_eq(&gyro.quaternions, &quaternions) { return Ok(false); }
+            let mut t = gyro_source::OpticalTranslation::new(measured.samples, wanted.settings);
+            (t.enabled, t.quats_checksum, t.context_checksum) = (wanted.enabled, quats_checksum, context_checksum);
+            (t.pairs, t.measured_pairs) = (measured.pairs, measured.measured_pairs);
+            gyro.optical_translation = Some(Arc::new(t));
+        }
+        self.invalidate_smoothing();
+        Ok(true)
+    }
+    /// Measures the translation from an analysis that isn't kept, and leaves the correction there is alone: the plugins',
+    /// which have the project's. "Cancelled" once `cancelled`
+    pub fn measure_translation_of(&self, m: &synchronization::optical_motion::OpticalMeasurements, cancelled: impl Fn() -> bool) -> Result<(), String> {
+        let context_checksum = self.optical_context();
+        let source = self.gyro.read().clone_for_lookups(true);
+        let quats_checksum = gyro_source::optical_correction::checksum(&source.quaternions);
+        let measured = synchronization::optical_motion::translation::measure(m, source, cancelled)?;
+        let wanted = *self.optical_translation_settings.read();
+        let mut t = gyro_source::OpticalTranslation::new(measured.samples, wanted.settings);
+        (t.enabled, t.quats_checksum, t.context_checksum) = (wanted.enabled, quats_checksum, context_checksum);
+        (t.pairs, t.measured_pairs) = (measured.pairs, measured.measured_pairs);
+        self.set_optical_translation(Some(t));
+        Ok(())
+    }
+    /// Whether `t` was measured on what's loaded, as it's set up now
+    pub fn translation_applies(&self, t: &gyro_source::OpticalTranslation) -> bool {
+        let context = self.optical_context();
+        t.measured_on(gyro_source::optical_correction::checksum(&self.gyro.read().quaternions), context)
+    }
+    /// State of the translation stabilization, for the UI
+    pub fn optical_translation_info(&self) -> serde_json::Value {
+        let can_measure = self.valid_optical_measurements().is_some();
+        let wanted = *self.optical_translation_settings.read();
+        let gyro = self.gyro.read();
+        let t = gyro.optical_translation.as_deref();
+        serde_json::json!({
+            "enabled": wanted.enabled,
+            "auto": wanted.settings.auto,
+            "reference": wanted.settings.reference,
+            "smoothness_s": wanted.settings.smoothness_s,
+            "along_axis": wanted.settings.along_axis,
+            "has_motion": gyro.has_motion() && !gyro.ignores_file_motion(),
+            // Measured, and about to be from the analysis there is when it's switched on
+            "available": t.is_some(),
+            "can_measure": can_measure,
+            "stale": t.is_some_and(|t| t.enabled && !t.measured_on(gyro_source::optical_correction::checksum(&gyro.quaternions), gyro.optical_context)),
+            "active": t.is_some_and(|t| t.is_active()),
+            "pairs": t.map_or(0, |t| t.pairs),
+            "measured_pairs": t.map_or(0, |t| t.measured_pairs),
+            "max_shift": t.map_or(0.0, |t| t.max_shift()),
+            "effective_smoothness_s": t.map_or(0.0, |t| t.effective_smoothness_s()),
+            "axial_support": t.map_or(0.0, |t| t.axial_support()),
+        })
     }
     /// Fits the correction to the measurements with `settings` (`optical_motion::solve`): in a video cut from recordings,
     /// each part on its own, from the bands measured between its own frames (`optical_correction::solve_parts`), as the
@@ -1657,6 +1794,8 @@ impl StabilizationManager {
             let Some(fitted) = &gyro.optical_correction else { return Ok(false) };
             c.enabled = fitted.enabled;
             gyro.optical_correction = Some(Arc::new(c));
+            // Of the tracks there were before, which the orientations don't tell when the correction is off
+            if let Some(t) = &mut gyro.optical_translation { Arc::make_mut(t).quats_checksum = 0; }
             *kept = Some(new);
             break;
         }
@@ -1911,6 +2050,8 @@ impl StabilizationManager {
             optical_settings: Arc::new(RwLock::new(*self.optical_settings.read())),
             // How a render queue job's own analysis tracks, and what it leaves out of that
             optical_tracking: Arc::new(RwLock::new(*self.optical_tracking.read())),
+            optical_translation_settings: Arc::new(RwLock::new(*self.optical_translation_settings.read())),
+            optical_correction_wanted: Arc::new(AtomicBool::new(self.optical_correction_wanted.load(SeqCst))),
             optical_removed_tracks: Arc::new(RwLock::new(self.optical_removed_tracks.read().clone())),
 
             // NOT cloned:
@@ -2127,6 +2268,8 @@ impl StabilizationManager {
                 "optical_correction_per_frame": self.optical_settings.read().per_frame,
                 "optical_tracking": self.optical_tracking.read().name(),
                 "optical_removed_tracks": *self.optical_removed_tracks.read(),
+                "optical_translation_enabled": self.optical_translation_settings.read().enabled,
+                "optical_translation_settings": self.optical_translation_settings.read().settings,
                 "ignore_file_motion": gyro.ignores_file_motion(),
             },
 
@@ -2161,6 +2304,9 @@ impl StabilizationManager {
             // The analysis took a pass over every frame, so it's kept with the project whatever its type
             if let Some(c) = gyro.optical_correction.as_deref().and_then(util::compress_to_base91_cbor) {
                 obj.insert("optical_correction".into(), serde_json::Value::String(c));
+            }
+            if let Some(t) = gyro.optical_translation.as_deref().and_then(util::compress_to_base91_cbor) {
+                obj.insert("optical_translation".into(), serde_json::Value::String(t));
             }
 
             if typ == GyroflowProjectType::Simple {
@@ -2541,6 +2687,17 @@ impl StabilizationManager {
                     if let Some(v) = obj.get("optical_tracking").and_then(|x| x.as_str()).and_then(gyro_source::TrackingMethod::from_name) { *self.optical_tracking.write() = v; }
                     if let Some(v) = obj.get("optical_removed_tracks") { *self.optical_removed_tracks.write() = serde_json::from_value(v.clone()).unwrap_or_default(); }
                     ignore_file_motion = obj.get("ignore_file_motion").and_then(|x| x.as_bool());
+                    {
+                        // A project says all of it, one from before it has it off. A preset only what it has
+                        let mut wanted = self.optical_translation_settings.write();
+                        if !*is_preset { *wanted = Default::default(); }
+                        if let Some(v) = obj.get("optical_translation_enabled").and_then(|x| x.as_bool()) { wanted.enabled = v; }
+                        if let Some(v) = obj.get("optical_translation_settings").and_then(|x| serde_json::from_value(x.clone()).ok()) { wanted.settings = v; }
+                        if let Ok(mut t) = util::decompress_from_base91_cbor::<crate::gyro_source::OpticalTranslation>(obj.get("optical_translation").and_then(|x| x.as_str()).unwrap_or_default()) {
+                            (t.enabled, t.settings) = (wanted.enabled, wanted.settings);
+                            gyro.optical_translation = Some(Arc::new(t));
+                        }
+                    }
                     if let Ok(mut c) = util::decompress_from_base91_cbor::<crate::gyro_source::OpticalCorrection>(obj.get("optical_correction").and_then(|x| x.as_str()).unwrap_or_default()) {
                         if let Some(v) = obj.get("optical_correction_enabled").and_then(|x| x.as_bool()) { c.enabled = v; }
                         gyro.optical_correction = Some(Arc::new(c));
@@ -2581,6 +2738,7 @@ impl StabilizationManager {
                 obj.remove("focal_lengths");
                 obj.remove("smoothed_focal_lengths");
                 obj.remove("optical_correction");
+                obj.remove("optical_translation");
             }
             if let Some(lens) = obj.get("calibration_data") {
                 let mut l = self.lens.write();

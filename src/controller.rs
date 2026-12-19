@@ -140,6 +140,10 @@ pub struct Controller {
     set_optical_tracking: qt_method!(fn(&mut self, method: String)),
     optical_correction_info: qt_method!(fn(&self) -> QString),
     optical_correction_changed: qt_signal!(),
+    analyze_translation: qt_method!(fn(&mut self, correction: bool)),
+    set_optical_translation_enabled: qt_method!(fn(&mut self, enabled: bool)),
+    set_optical_translation_settings: qt_method!(fn(&mut self, auto: bool, reference: f64, smoothness_s: f64, along_axis: bool)),
+    optical_translation_info: qt_method!(fn(&self) -> QString),
     optical_tracked_points: qt_method!(fn(&self, timestamp_us: f64, stabilized: bool) -> QString),
     find_optical_tracks_in_rect: qt_method!(fn(&self, timestamp_us: f64, x0: f64, y0: f64, x1: f64, y1: f64, all_frames: bool, stabilized: bool) -> u32),
     cancel_optical_track_search: qt_method!(fn(&self)),
@@ -373,6 +377,8 @@ pub struct Controller {
     optical_track_search: Arc<AtomicU32>,
     /// `remeasure_optical_correction`s running
     optical_remeasures: usize,
+    /// A `measure_optical_translation` is running
+    optical_translation_measuring: bool,
 
     /// The unofficial profile `load_focal_length_profile` replaced, for `restore_lens_profile`
     replaced_lens_profile: Option<core::lens_profile::LensProfile>,
@@ -670,6 +676,7 @@ impl Controller {
         // an analysis runs
         if self.optical_analysis_running { return; }
         self.optical_analysis_running = true;
+        self.stabilizer.optical_correction_wanted.store(true, SeqCst);
         rendering::clear_log();
 
         self.sync_in_progress = true;
@@ -709,6 +716,15 @@ impl Controller {
             // Fitted with the strength set here too, so a long clip's fit doesn't hold up the UI
             finished(rendering::analyze_optically(&stabilizer, cancel_flag, None, move |percent, ready, total| progress((percent, ready, total))));
         });
+    }
+
+    /// The same analysis, for the translation: the correction it also measures is only switched on with `correction`
+    fn analyze_translation(&mut self, correction: bool) {
+        if self.optical_analysis_running { return; }
+        self.stabilizer.set_optical_translation_enabled(true);
+        self.analyze_optically();
+        // Read once the analysis is done
+        self.stabilizer.optical_correction_wanted.store(correction, SeqCst);
     }
 
     fn estimate_bias(&mut self, timestamps_fract: QString) {
@@ -1537,6 +1553,37 @@ impl Controller {
         if self.optical_remeasures == 0 && self.stabilizer.optical_tracks_unmeasured() {
             self.remeasure_optical_correction();
         }
+        // Switched on with an analysis still around, or the orientations it was measured against moved
+        if !self.optical_translation_measuring && !self.optical_analysis_running && self.optical_remeasures == 0 && self.stabilizer.optical_translation_unmeasured() {
+            self.measure_optical_translation();
+        }
+    }
+    fn measure_optical_translation(&mut self) {
+        self.optical_translation_measuring = true;
+        let done = util::qt_queued_callback_mut(QPointer::from(self as &Self), |this, result: Result<bool, String>| {
+            this.optical_translation_measuring = false;
+            match result {
+                // Also when it was overtaken: whatever did that is measured by the recompute
+                Ok(_) => this.request_recompute(),
+                Err(e) => ::log::error!("Translation stabilization: {e}"),
+            }
+            this.optical_correction_changed();
+        });
+        let stabilizer = self.stabilizer.clone();
+        core::run_threaded(move || done(stabilizer.measure_optical_translation()));
+    }
+    fn set_optical_translation_enabled(&mut self, enabled: bool) {
+        self.stabilizer.set_optical_translation_enabled(enabled);
+        self.request_recompute();
+        self.optical_correction_changed();
+    }
+    /// `reference` and `smoothness_s` are for when it's not `auto`, see `OpticalTranslationSettings`
+    fn set_optical_translation_settings(&mut self, auto: bool, reference: f64, smoothness_s: f64, along_axis: bool) {
+        self.stabilizer.set_optical_translation_settings(core::gyro_source::OpticalTranslationSettings { auto, reference, smoothness_s, along_axis });
+        self.request_recompute();
+    }
+    fn optical_translation_info(&self) -> QString {
+        QString::from(self.stabilizer.optical_translation_info().to_string())
     }
 
     fn cancel_current_operation(&mut self) {

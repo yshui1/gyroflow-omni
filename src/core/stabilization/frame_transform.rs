@@ -4,7 +4,7 @@
 use nalgebra::Matrix3;
 use super::{ ComputeParams, KernelParams };
 use rayon::iter::{ ParallelIterator, IntoParallelIterator };
-use crate::gyro_source::{ FileMetadata, Quat64 };
+use crate::gyro_source::{ FileMetadata, GyroSource, Quat64, optical_translation::FrameTranslation };
 use crate::keyframes::KeyframeType;
 use crate::util::map_coord;
 
@@ -307,6 +307,33 @@ impl FrameTransform {
         nalgebra::convert(r.transpose())
     }
 
+    /// The focal length in short sides of the frame, for a camera matrix in the lens's de-squeezed frame (`stretch`: the
+    /// input stretch)
+    pub fn focal_over_short_side(params: &ComputeParams, camera_matrix: &Matrix3<f64>, stretch: (f64, f64)) -> f64 {
+        let (f, stretch, side) = if params.width < params.height { (camera_matrix[(0, 0)], stretch.0, params.width) } else { (camera_matrix[(1, 1)], stretch.1, params.height) };
+        f / if stretch > 0.01 { stretch } else { 1.0 } / side.max(1) as f64
+    }
+
+    /// The compensation of the camera's movement a frame gets (`gyro_source::optical_translation`), `None` for none
+    fn translation_of_frame<'a>(gyro: &'a GyroSource, params: &ComputeParams, timestamp_ms: f64, camera_matrix: &Matrix3<f64>, stretch: (f64, f64)) -> Option<FrameTranslation<'a>> {
+        if !params.apply_optical_translation || params.suppress_rotation { return None; }
+        gyro.optical_translation.as_deref()?.at_frame(timestamp_ms, Self::focal_over_short_side(params, camera_matrix, stretch))
+    }
+    /// What it does to the output camera's rays of one row, as a homography of their directions: a shift and a scale of the
+    /// plane in front of the camera, its axes turned with the video. `inverse`: from the output to the stabilized picture,
+    /// as the kernel reads it, otherwise the other way
+    fn translation_matrix(translation: &FrameTranslation, row_time_ms: f64, image_rotation: &Matrix3<f64>, framebuffer_inverted: bool, inverse: bool) -> Matrix3<f64> {
+        let (shift, scale) = translation.at_row(row_time_ms);
+        // Turned in the quaternions' axes, as `kernel_rotation` turns the rays, then into the image's
+        let v = image_rotation * nalgebra::Vector3::new(shift.x, -shift.y, 0.0);
+        let (x, y) = (v.x, if framebuffer_inverted { v.y } else { -v.y });
+        if inverse {
+            Matrix3::new(1.0 / scale, 0.0, x / scale,  0.0, 1.0 / scale, y / scale,  0.0, 0.0, 1.0)
+        } else {
+            Matrix3::new(scale, 0.0, -x,  0.0, scale, -y,  0.0, 0.0, 1.0)
+        }
+    }
+
     pub fn at_timestamp(params: &ComputeParams, timestamp_ms: f64, frame: usize) -> Self {
         // ----------- Keyframes -----------
         let video_rotation = params.keyframes.value_at_video_timestamp(&KeyframeType::VideoRotation, timestamp_ms).unwrap_or(params.video_rotation);
@@ -397,6 +424,8 @@ impl FrameTransform {
         // Lens breathing: the camera matrix has the frame's own (`effective_camera_matrix`), each row gets its ratio to it
         let breathing = file_metadata.lens_breathing_at(frame).map(|b| (b, b.focal_at_centre())).filter(|(_, c)| c.is_finite() && *c > 0.0);
 
+        let translation = Self::translation_of_frame(&gyro, params, timestamp_ms, &scaled_k, (input_horizontal_stretch, input_vertical_stretch));
+
         // Sensor row a matrix row is looked up at, for the per-row data (sensor and lens shift, lens breathing).
         // Without rolling shutter correction the single matrix stands for the whole frame and is evaluated at its
         // centre row
@@ -439,7 +468,11 @@ impl FrameTransform {
                 }
                 Matrix3::identity()
             } else {
-                Self::kernel_rotation(&quat, &image_rotation, params.framebuffer_inverted)
+                let r = Self::kernel_rotation(&quat, &image_rotation, params.framebuffer_inverted);
+                match &translation {
+                    Some(t) => r * nalgebra::convert::<Matrix3<f64>, Matrix3<f32>>(Self::translation_matrix(t, quat_time, &image_rotation, params.framebuffer_inverted, true)),
+                    None => r
+                }
             };
             // Lens breathing: the row's focal length against the frame's, which the camera matrix has. The focus moving
             // during the readout gives every row its own (`gyro_source::sony::breathing`); it's a change of the source
@@ -598,6 +631,8 @@ impl FrameTransform {
         // fov = 1 see it too. What the compensation makes of it is the zoom above
         let breathing = file_metadata.lens_breathing_at(frame).map(|b| (b, b.focal_at_centre())).filter(|(_, c)| c.is_finite() && *c > 0.0);
 
+        let translation = Self::translation_of_frame(&gyro, params, timestamp_ms, &scaled_k, (input_horizontal_stretch, input_vertical_stretch));
+
         let rotations_breathing: Vec<(Matrix3<f64>, f32)> = points_iter.iter().map(|&(x, y)| {
             let quat_time = if frame_readout_time.abs() > 0.0 {
                 start_ts + row_readout_time * if params.frame_readout_direction.is_horizontal() { x } else { y } as f64
@@ -615,8 +650,9 @@ impl FrameTransform {
             if params.suppress_rotation {
                 r = Matrix3::identity();
             }
+            if let Some(t) = &translation { r = Self::translation_matrix(t, quat_time, &image_rotation, false, false) * r; }
 
-            // The rotation alone: `undistort_points` projects the rotated ray itself and applies `new_k`
+            // The rotation (and the compensation of the camera's movement) alone: `undistort_points` projects the rotated ray itself and applies `new_k`
             // to the projected point, so the output camera matrix must not be folded in here. The row's
             // breathing travels beside it and is undone on the source side, where `at_timestamp` applies it
             let p = r;
