@@ -462,6 +462,8 @@ pub fn copy_to_clipboard(text: QString) {
 }
 
 pub fn save_exe_location() {
+    // For the plugins, which tell when the app has an update
+    gyroflow_core::settings::set("omniAppVersion", env!("CARGO_PKG_VERSION").into());
     if let Ok(exe_path) = std::env::current_exe() {
         if cfg!(target_os = "macos") {
             if let Some(parent) = exe_path.parent() { // MacOS
