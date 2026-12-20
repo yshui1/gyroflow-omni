@@ -115,6 +115,60 @@ mod zoom_profile_tests {
         camera.lens_model = "17-40mm F1.8 DG | Art 025".into();
         assert_eq!(db.autoload_id_from(&camera, Some((17.0, 40.0)), local), None);
     }
+
+    fn profile(id: &str, size: (usize, usize), f: (f64, f64), stretch: f64, anchors: &[(f64, f64)]) -> LensProfile {
+        let matrix = |fx: f64, fy: f64| serde_json::json!([[fx, 0.0, size.0 as f64 / 2.0], [0.0, fy, size.1 as f64 / 2.0], [0.0, 0.0, 1.0]]);
+        let mut p = LensProfile::from_value(serde_json::json!({
+            "camera_brand": "Sony", "camera_model": "ILME-FX5", "identifier": id, "calib_dimension": { "w": size.0, "h": size.1 },
+            "calibrator_version": "1.7.1", "fps": 23.976, "input_horizontal_stretch": stretch,
+            "fisheye_params": { "camera_matrix": matrix(f.0, f.1), "distortion_coeffs": [0.2, 0.0, 0.0, 0.0] },
+            "interpolations": anchors.iter().map(|(mm, f)| (mm.to_string(), serde_json::json!({ "focal_length": mm, "camera_matrix": matrix(*f, *f), "distortion_coeffs": [0.2, 0.0, 0.0, 0.0] }))).collect::<serde_json::Map<_, _>>()
+        })).unwrap();
+        p.resolve_interpolations(&LensProfileDatabase::default());
+        p
+    }
+
+    /// FX5, 3840x2160 at 23.976, with a Sigma 17-40: the profile calibrated in the 4440 pixels wide mode is no X-OCN's of 3840
+    #[test]
+    fn a_profile_of_another_sensor_area_isnt_fitting() {
+        let zoom = profile("zoom", (3840, 2160), (2022.7, 2023.3), 1.0, &[(17.0, 2022.7), (21.7, 2662.2), (40.0, 4246.2)]);
+        let recorded = |position: f64, px: f64| RecordedLens { position: Some(position), focal_px: Some(px), size: (3840, 2160), fps: 23.976, ..Default::default() };
+        assert!(recorded(17.7, 2186.1).is_fitted_by(&zoom, ""), "its own mode, 17.7 mm");
+        assert!(!recorded(17.0, 2430.6).is_fitted_by(&zoom, ""), "X-OCN, 17 mm");
+        assert!(recorded(21.7, 2700.0).is_fitted_by(&zoom, "") && !recorded(17.0, 2700.0).is_fitted_by(&zoom, ""), "at the zoom's position");
+        // An anamorphic one, by its spherical axis: an FX5 with a Blazar 50 mm 1.55x
+        let talon = profile("talon", (7738, 3328), (6804.4, 7469.3), 1.55, &[]);
+        assert!(RecordedLens { position: Some(50.0), focal_px: Some(6945.6), size: (4992, 3328), fps: 23.976, ..Default::default() }.is_fitted_by(&talon, ""));
+        // Nothing to go by
+        assert!(RecordedLens { size: (3840, 2160), ..Default::default() }.is_fitted_by(&zoom, ""));
+        assert!(RecordedLens { focal_px: Some(2430.6), ..Default::default() }.is_fitted_by(&zoom, ""));
+    }
+
+    /// The camera's own lens first, but for an anamorphic profile. A focal length alone is no lens
+    #[test]
+    fn the_cameras_lens_goes_first_unless_the_profile_is_anamorphic() {
+        use crate::gyro_source::{ FileMetadata, LensParams };
+        let metadata = |calibrated_by: &str, distortion: Vec<f64>| FileMetadata {
+            lens_profile: Some(serde_json::json!({ "calibrated_by": calibrated_by })),
+            lens_params: [(0, LensParams { focal_length: Some(17.5), pixel_focal_length: Some((2430.6, 2430.6)), distortion_coefficients: distortion, ..Default::default() })].into(),
+            ..Default::default()
+        };
+        let camera = CameraIdentifier { brand: "Sony".into(), model: "ILME-FX5".into(), lens_model: "Lens".into(), video_width: 3840, video_height: 2160, fps: 23976, identifier: "lens".into(), ..Default::default() };
+        let pick = |p: LensProfile, md: &FileMetadata| {
+            let mut db = LensProfileDatabase::default();
+            db.map.insert("lens".into(), p);
+            db.autoload_for(&camera, &RecordedLens::new(md, (3840, 2160), 23.976)).is_some()
+        };
+        let spherical = || profile("lens", (3840, 2160), (2400.0, 2400.0), 1.0, &[]);
+        let anamorphic = || profile("lens", (5760, 2160), (2400.0, 2400.0), 1.5, &[]);
+        let other_area = || profile("lens", (3840, 2160), (2022.7, 2022.7), 1.0, &[]);
+        let (sony, focal_only, none) = (metadata("Sony", vec![0.1; 4]), metadata("Not calibrated", vec![]), FileMetadata::default());
+        assert!(sony.has_builtin_lens() && !focal_only.has_builtin_lens() && !none.has_builtin_lens());
+        assert!(metadata("Not calibrated", vec![0.1; 4]).has_builtin_lens(), "a curve in some of the frames");
+        assert!(!pick(spherical(), &sony) && pick(anamorphic(), &sony));
+        assert!(pick(spherical(), &focal_only) && pick(anamorphic(), &focal_only) && !pick(other_area(), &focal_only));
+        assert!(pick(spherical(), &none) && pick(other_area(), &none));
+    }
 }
 impl Clone for LensProfileDatabase {
     fn clone(&self) -> Self {
@@ -122,7 +176,62 @@ impl Clone for LensProfileDatabase {
     }
 }
 
+/// What a recording says of its lens, for the choice of a profile for it (`LensProfileDatabase::autoload_for`)
+#[derive(Clone, Debug, Default)]
+pub struct RecordedLens {
+    /// The camera's own data is a lens (`FileMetadata::has_builtin_lens`)
+    pub builtin: bool,
+    pub zoom_range: Option<(f64, f64)>,
+    /// The position of the zoom a zoom profile is read at, and the focal length in pixels, as the recording starts
+    pub position: Option<f64>,
+    pub focal_px: Option<f64>,
+    pub size: (usize, usize),
+    pub fps: f64,
+}
+impl RecordedLens {
+    pub fn new(md: &crate::gyro_source::FileMetadata, size: (usize, usize), fps: f64) -> Self {
+        let focal = crate::generic_lens::metadata_start_focal(md, size.0);
+        Self {
+            builtin: md.has_builtin_lens(),
+            zoom_range: md.recorded_zoom_range(),
+            position: md.lens_positions.values().copied().find(|x| x.is_finite() && *x > 0.0).or(focal.map(|x| x.0)),
+            focal_px: focal.and_then(|x| x.1),
+            size, fps
+        }
+    }
+
+    /// Whether `profile` is one of this recording mode, as far as the focal length tells: modes of the same size and
+    /// frame rate may record different areas of the sensor (the FX5's 4K: 4440 pixels across, 3840 in X-OCN), which
+    /// neither the profile nor its identifier says. Calibrations are within a few percent of the camera's focal length,
+    /// an anamorphic one (by its spherical axis) was 7.5 % off, and the areas differ by 12 % and more
+    pub fn is_fitted_by(&self, profile: &LensProfile, camera_id: &str) -> bool {
+        const TOLERANCE: f64 = 1.1;
+        let Some(recorded) = self.focal_px.filter(|x| *x > 0.0) else { return true; };
+        if self.size.0 == 0 || self.size.1 == 0 { return true; }
+        let mut p = profile.clone();
+        p.adapt_to_video(self.size, self.fps, camera_id);
+        let calib = p.calib_dimension.clone();
+        if p.has_interpolations() && let Some(position) = self.position { p = p.get_interpolated_lens_at(position); }
+        if p.calib_dimension.w == 0 || p.calib_dimension.h == 0 { p.calib_dimension = calib; }
+        if p.calib_dimension.w == 0 || p.calib_dimension.h == 0 || p.fisheye_params.camera_matrix.len() < 2 { return true; }
+        let (fx, fy) = crate::generic_lens::effective_focal_px(&p, self.size.0, self.size.1, false);
+        let ratio = fx.max(fy) / recorded;
+        !(ratio.is_finite() && ratio > 0.0) || (ratio < TOLERANCE && ratio > 1.0 / TOLERANCE)
+    }
+}
+
 impl LensProfileDatabase {
+    /// The profile to load for a recording by itself. The camera's own lens data goes first, X-OCN's too, except over an
+    /// anamorphic profile of this exact camera, lens and mode: the camera knows nothing of the squeeze. Without it, the
+    /// profile of the lens and mode, or a zoom profile that covers it. None that's of another area of the sensor
+    pub fn autoload_for(&self, camera: &crate::camera_identifier::CameraIdentifier, recorded: &RecordedLens) -> Option<String> {
+        let id = if recorded.builtin { self.autoload_anamorphic_id(camera) } else { self.autoload_id(camera, recorded.zoom_range) }?;
+        if let Some(profile) = self.map.get(&id) && !recorded.is_fitted_by(profile, &camera.get_identifier_for_autoload()) {
+            log::warn!("Lens profile {id} isn't loaded: its focal length is another recording mode's ({:?} px recorded)", recorded.focal_px);
+            return None;
+        }
+        Some(id)
+    }
     pub fn get_path() -> PathBuf {
         // return std::fs::canonicalize("D:/lens_review/").unwrap_or_default();
 

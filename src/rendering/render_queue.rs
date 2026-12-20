@@ -1432,18 +1432,19 @@ impl RenderQueue {
                                     }
                                 }
 
-                                let (has_builtin_profile, recorded_zoom_range) = {
+                                let (video_size, video_fps) = { let params = stab.params.read(); (params.size, params.fps) };
+                                let recorded_lens = {
                                     let gyro = stab.gyro.read();
                                     let file_metadata = gyro.file_metadata.read();
-                                    (file_metadata.lens_profile.as_ref().is_some_and(|y| y.is_object()), file_metadata.recorded_zoom_range())
+                                    core::lens_profile_database::RecordedLens::new(&file_metadata, video_size, video_fps)
                                 };
 
                                 // Neither lock is held over `load_lens_profile`, which reads both again: a second read of a
                                 // parking_lot lock this thread holds deadlocks as soon as a writer queues up in between (the
                                 // lens database is the app's, written by every load of a main video)
                                 let camera = stab.camera_id.read().clone();
-                                if !has_builtin_profile && let Some(camera) = camera {
-                                    let id_str = stab.lens_profile_db.read().autoload_id(&camera, recorded_zoom_range);
+                                if let Some(camera) = camera {
+                                    let id_str = stab.lens_profile_db.read().autoload_for(&camera, &recorded_lens);
                                     if let Some(id_str) = id_str {
                                         match stab.load_lens_profile(&id_str) {
                                             Ok(_) => {

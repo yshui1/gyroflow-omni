@@ -59,6 +59,8 @@ pub struct ComputeParams {
     pub additional_translation: (f64, f64, f64),
     pub framebuffer_inverted: bool,
     pub suppress_rotation: bool,
+    /// Compensate the camera's movement (`GyroSource::optical_translation`): what's rendered is, what's measured isn't
+    pub apply_optical_translation: bool,
     pub fov_algorithm_margin: f32,
     pub smoothing_fov_limit_per_frame: Vec<f64>,
     /// The lens per lens state, for the crop constraint of the optimal smoothing, see `calculate_camera_fovs`
@@ -239,6 +241,7 @@ impl ComputeParams {
             digital_lens,
             digital_lens_params,
             suppress_rotation: false,
+            apply_optical_translation: true,
             fov_algorithm_margin: 3.0,
 
             keyframes: mgr.keyframes.read().clone(),

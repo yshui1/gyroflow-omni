@@ -1138,7 +1138,8 @@ fn source_on_sensor(index: usize, pi: (f32, f32), kernel_params: &KernelParams, 
             y = map_coord(new_pos.y as f32, origin.1, origin.1 + crop_size.1, 0.0, params.height as f32);
         }
     }
-    if let Some(shift) = shift_per_point.and_then(|v| v.get(index)) {
+    // Without rolling shutter correction there's one shift, for the whole frame: every point gets it, as every pixel does
+    if let Some(shift) = shift_per_point.and_then(|v| v.get(index).or(v.first())) {
         // Sensor roll around the principal point first, then the sensor/lens shift (the inverse of `rotate_and_distort`)
         // in the sensor's own pixels (`FrameTransform::sensor_aspect`)
         let ang_rad = shift.2;
@@ -1289,6 +1290,37 @@ mod sensor_roll_tests {
             let (xr, yr) = (pa.0 - c.0, pa.1 - c.1);
             let back = (a.cos() * xr - a.sin() * yr + c.0, a.sin() * xr + a.cos() * yr + c.1);
             assert!((back.0 - p0.0).abs() < 1e-2 && (back.1 - p0.1).abs() < 1e-2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::*;
+    use crate::gyro_source::{ CameraStabData, FileMetadata, splines::CatmullRom };
+
+    /// Without rolling shutter correction the stabilizer's shift is looked up once, and moves all of the frame: the zoom,
+    /// which follows the frame's edge, has to see every point of it moved
+    #[test]
+    fn one_shift_of_the_frame_moves_every_point() {
+        let stab = crate::StabilizationManager::default();
+        stab.init_from_video_data(100.0, 10.0, 1, (1920, 1080));
+        stab.set_output_size(1920, 1080);
+        stab.lens.write().load_from_json_value(&serde_json::json!({
+            "calib_dimension": { "w": 1920, "h": 1080 }, "distortion_model": "opencv_standard",
+            "fisheye_params": { "camera_matrix": [[1000.0, 0.0, 960.0], [0.0, 1000.0, 540.0], [0.0, 0.0, 1.0]], "distortion_coeffs": [0.0, 0.0, 0.0, 0.0] }
+        }));
+        let points = [(0.0, 0.0), (1920.0, 0.0), (1920.0, 1080.0), (0.0, 1080.0), (960.0, 540.0)];
+        let place = || undistort_points_with_rolling_shutter(&points, 0.0, Some(0), &ComputeParams::from_manager(&stab), 1.0, false, false);
+        let still = place();
+        let mut ibis = CatmullRom::new();
+        for row in [0.0, 1080.0] { ibis.add_point(row, nalgebra::Vector3::new(30.0, -20.0, 0.0)); }
+        stab.gyro.write().file_metadata = FileMetadata {
+            camera_stab_data: vec![CameraStabData { sensor_size: (1920, 1080), crop_area: (0.0, 0.0, 1920.0, 1080.0), pixel_pitch: (1, 1), ibis_spline: ibis, ..Default::default() }],
+            ..Default::default()
+        }.into();
+        for (a, b) in still.iter().zip(place()) {
+            assert!((b.0 - a.0 - 30.0).abs() < 0.01 && (b.1 - a.1 + 20.0).abs() < 0.01, "{a:?} -> {b:?}");
         }
     }
 }

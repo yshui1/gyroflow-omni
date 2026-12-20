@@ -17,7 +17,10 @@ vec2 undistort_point(vec2 pos) {
 
     if (abs(theta_d) > 1e-6) {
         theta = 0.0;
-        for (int i = 0; i < 15; ++i) {
+        // Where the root can be: up to the end of the lens's field when it's known
+        float lo = 0.0;
+        float hi = params.field_limit > 0.0? min(params.field_limit, 3.14159265) : 3.14159265;
+        for (int i = 0; i < 40; ++i) {
             float theta2 = theta*theta;
             float theta4 = theta2*theta2;
             float theta6 = theta4*theta2;
@@ -27,13 +30,21 @@ vec2 undistort_point(vec2 pos) {
             float k2_theta6 = params.k1.z * theta6;
             float k3_theta8 = params.k1.w * theta8;
             // new_theta = theta - theta_fix, theta_fix = f0(theta) / f0'(theta)
-            float theta_fix = clamp((theta * (1.0 + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d)
-                                    /
-                                    (1.0 + 3.0 * k0_theta2 + 5.0 * k1_theta4 + 7.0 * k2_theta6 + 9.0 * k3_theta8), -0.9, 0.9);
-
-            theta -= theta_fix;
-            if (abs(theta_fix) < 1e-6) {
+            float residual = theta * (1.0 + k0_theta2 + k1_theta4 + k2_theta6 + k3_theta8) - theta_d;
+            float slope = 1.0 + 3.0 * k0_theta2 + 5.0 * k1_theta4 + 7.0 * k2_theta6 + 9.0 * k3_theta8;
+            float theta_fix = clamp(residual / slope, -0.9, 0.9);
+            // The root is on the curve's first rise: below an angle that overshoots, or that's on a fold already
+            if (residual > 0.0 || !(slope > 0.0)) { hi = min(hi, theta); } else { lo = max(lo, theta); }
+            float next = theta - theta_fix;
+            if (slope > 0.0 && abs(theta_fix) < 1e-6) {
+                theta = next;
                 converged = true;
+                break;
+            }
+            // Next to a fold the step leaves the bracket, for another root or none: halve it instead
+            theta = slope > 0.0 && next > lo && next < hi? next : 0.5 * (lo + hi);
+            if (hi - lo < 1e-6) {
+                converged = abs(residual) < 1e-5;
                 break;
             }
         }

@@ -21,6 +21,7 @@
 
 pub mod solver;
 mod odometry;
+pub mod translation;
 mod tracker;
 mod gpu_klt;
 mod pair_klt;
@@ -796,6 +797,7 @@ pub fn measurement_params(stab: &StabilizationManager) -> ComputeParams {
     params.keyframes.clear();
     params.lens_correction_amount = 1.0;
     params.framebuffer_inverted = false;
+    params.apply_optical_translation = false;
     params
 }
 
@@ -908,7 +910,7 @@ impl OpticalMotionAnalysis {
         let quats_checksum = optical_correction::checksum(&gyro.quaternions);
         params.gyro = Arc::new(parking_lot::RwLock::new(gyro));
         let for_sync = sync_ranges_ms.is_some();
-        let tracking = if for_sync { TrackingMethod::Klt } else { *stab.optical_tracking.read() };
+        let tracking = if for_sync || !cfg!(feature = "use-opencv") { TrackingMethod::Klt } else { *stab.optical_tracking.read() };
         let context_checksum = context_checksum(&params);
 
         let (fps_scale, scaled_fps, horizontal_readout, ranges_ms, total_frames) = {
@@ -927,7 +929,7 @@ impl OpticalMotionAnalysis {
         };
         let setup = Setup { params, horizontal_readout, track_size: (0, 0), focal_px: 0.0, from_video };
         let device = match KltDevice::for_processing(stab.params.read().current_device) {
-            KltDevice::Cpu if !cfg!(feature = "use-opencv") && for_sync => KltDevice::Gpu(None),
+            KltDevice::Cpu if !cfg!(feature = "use-opencv") => KltDevice::Gpu(None),
             d => d,
         };
         // gmflow downloads its model on first use and needs a GPU: both settled here, before the first frame,
@@ -1056,6 +1058,7 @@ struct Measured {
 
 /// Turns tracked frame pairs into band measurements as they come: everything the analysis does after the tracking, and
 /// all that measuring the same tracks again without some of them takes. Holds only the pairs it still looks at
+#[derive(Default)]
 struct Measuring {
     setup: Setup,
     /// Tracks left out: none of their points count

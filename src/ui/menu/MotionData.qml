@@ -85,6 +85,8 @@ MenuItem {
             }
             // The checkbox from the core, which has the project's correction and whether it's on (`optical_correction_enabled`)
             Qt.callLater(opticalcb.updateInfo);
+            // All of these from the core
+            Qt.callLater(translationcb.updateInfo);
             if (typeof gyro.sample_index === "number") {
                 currentLog.currentIndex = gyro.sample_index + 1;
             }
@@ -147,6 +149,7 @@ MenuItem {
             controller.set_optical_correction_per_frame(opticalPerFrame.currentIndex === 1);
             controller.set_optical_tracking(opticalTracking.methods[opticalTracking.currentIndex] || "klt");
             Qt.callLater(opticalcb.updateInfo);
+            Qt.callLater(translationcb.updateInfo);
             controller.set_imu_rotation(rot.checked? p.value : 0, rot.checked? r.value : 0, rot.checked? y.value : 0);
             controller.set_acc_rotation(arot.checked? ap.value : 0, arot.checked? ar.value : 0, arot.checked? ay.value : 0);
             Qt.callLater(controller.recompute_gyro);
@@ -467,6 +470,116 @@ MenuItem {
             target: controller;
             function onOptical_correction_changed(): void { opticalcb.updateInfo(); }
             function onChart_data_changed(): void { Qt.callLater(opticalcb.updateInfo); }
+        }
+    }
+    CheckBoxWithContent {
+        id: translationcb;
+        text: qsTr("Translation stabilization");
+        tooltip: qsTr("Reduce the shake of the camera's position (footsteps, sway, forward and back bobbing), which motion data can't show. Measured from the video. Only the trim range is analyzed.");
+        // Always translationcb.info, see opticalcb.info
+        property var info: ({ });
+        property bool updating: false;
+        function updateInfo(): void {
+            try { translationcb.info = JSON.parse(controller.optical_translation_info()); } catch (e) { return; }
+            const i = translationcb.info;
+            translationcb.updating = true;
+            translationcb.checked = !!i.enabled;
+            translationAuto.checked = !!i.auto;
+            translationAlongAxis.checked = !!i.along_axis;
+            // Not while one is being dragged
+            if (!translationTimer.running) {
+                translationReference.value = Math.round(i.reference * 100);
+                translationSmoothness.value = i.smoothness_s;
+            }
+            translationcb.updating = false;
+        }
+        onCheckedChanged: if (!updating) controller.set_optical_translation_enabled(checked);
+        function settingsChanged(): void { if (!updating) translationTimer.restart(); }
+        Component.onCompleted: updateInfo();
+        Timer {
+            id: translationTimer;
+            interval: 150;
+            onTriggered: controller.set_optical_translation_settings(translationAuto.checked, translationReference.value / 100, translationSmoothness.value, translationAlongAxis.checked);
+        }
+
+        Button {
+            anchors.horizontalCenter: parent.horizontalCenter;
+            text: qsTr("Analyze");
+            iconName: "spinner";
+            // It's measured against the file's own motion data
+            enabled: !controller.sync_in_progress && window.videoArea.vid.loaded && !!translationcb.info.has_motion;
+            // The correction it also measures only comes on where it was
+            onClicked: controller.analyze_translation(opticalcb.checked);
+        }
+        BasicText {
+            width: parent.width;
+            wrapMode: Text.WordWrap;
+            horizontalAlignment: Text.AlignHCenter;
+            text: {
+                const i = translationcb.info;
+                if (!i.has_motion) return qsTr("Needs a video with motion data.");
+                if (!i.available || i.stale) {
+                    return i.can_measure? qsTr("Updating...") :
+                           i.available? qsTr("Out of date and not applied, analyze again.") :
+                                        qsTr("Click Analyze to measure the camera's movement.");
+                }
+                return qsTr("Measured in %1 of %2 steps, shift up to %3% of the frame height").arg(i.measured_pairs).arg(i.pairs).arg((+i.max_shift * 100).toFixed(1));
+            }
+        }
+        CheckBox {
+            id: translationAuto;
+            text: qsTr("Automatic");
+            tooltip: qsTr("Let the analysis choose the distance held steady and how smooth the movement gets.");
+            checked: true;
+            onCheckedChanged: translationcb.settingsChanged();
+        }
+        Label {
+            text: qsTr("Distance held steady");
+            width: parent.width;
+            visible: !translationAuto.checked;
+            tooltip: qsTr("The picture can only be held steady at one distance, things nearer or farther keep some movement. 100% is the distant scenery, higher values are nearer.");
+            SliderWithField {
+                id: translationReference;
+                from: 0;
+                to: 200;
+                value: 100;
+                defaultValue: 100;
+                unit: "%";
+                precision: 0;
+                width: parent.width;
+                onValueChanged: translationcb.settingsChanged();
+            }
+        }
+        Label {
+            text: qsTr("Smoothness");
+            width: parent.width;
+            visible: !translationAuto.checked;
+            tooltip: qsTr("Low values only remove quick shakes, high values also slow sway. How far the picture may be shifted is limited either way.");
+            SliderWithField {
+                id: translationSmoothness;
+                from: 0.1;
+                to: 10;
+                value: 1;
+                defaultValue: 1;
+                unit: qsTr("s");
+                precision: 1;
+                width: parent.width;
+                onValueChanged: translationcb.settingsChanged();
+            }
+        }
+        CheckBox {
+            id: translationAlongAxis;
+            text: qsTr("Forward and backward too");
+            tooltip: qsTr("Compensate the movement along the lens axis by scaling the picture slightly, where the video clearly shows it.");
+            checked: true;
+            onCheckedChanged: translationcb.settingsChanged();
+        }
+        Connections {
+            target: controller;
+            function onOptical_correction_changed(): void { translationcb.updateInfo(); }
+            function onChart_data_changed(): void { Qt.callLater(translationcb.updateInfo); }
+            // The shift is known once the compensation is planned
+            function onCompute_progress(id: real, progress: real): void { if (progress >= 1) Qt.callLater(translationcb.updateInfo); }
         }
     }
     Item {
